@@ -1,0 +1,11 @@
+{
+ "source": "Ground-state energies of the pyrochlore XXZ model H = sum_<ij> S^z_i S^z_j - Jpm sum_<ij> (S+_i S-_j + h.c.) (Jzz = 1) on the 16-site cubic cluster (pyrochlore:L=1), sector S^z_tot = 0, from an independent sparse Lanczos diagonalization (tolerance 1e-12).",
+ "E0": {
+  "0.05": -4.268559073834703,
+  "-0.05": -4.157528428747072,
+  "0.1": -5.079280464283455,
+  "-0.1": -4.502948847757178,
+  "0.02": -4.03775955627052,
+  "-0.3": -6.510838146703071
+ }
+}

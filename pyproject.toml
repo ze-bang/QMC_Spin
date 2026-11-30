@@ -1,0 +1,37 @@
+[build-system]
+requires = ["scikit-build-core>=0.8", "nanobind>=2.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "qmc-spin"
+version = "0.1.0"
+description = "Quantum Monte Carlo for spin-1/2 lattice models: directed-loop and transverse-field Ising SSE, continuous-time worm, replica exchange, with exact references and error analysis"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Zhengbang Zhou"}]
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy"]
+keywords = ["quantum Monte Carlo", "stochastic series expansion", "worm algorithm", "spin models", "pyrochlore"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+
+[project.urls]
+Homepage = "https://github.com/ze-bang/QMC_Spin"
+Source = "https://github.com/ze-bang/QMC_Spin"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+qmc = "qmc_suite.cli:main"
+
+[tool.scikit-build]
+wheel.packages = ["python/qmc_suite"]
+cmake.define = {QMC_TESTS = "OFF"}
+sdist.exclude = ["build", "runs"]

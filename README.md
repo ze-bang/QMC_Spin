@@ -1,0 +1,95 @@
+# QMC_Spin
+
+Quantum Monte Carlo for spin-1/2 lattice models: a C++20 library with command-line programs and a Python package
+(`qmc_suite`). It samples finite-temperature equilibrium of sign-free spin models on chains, square, triangular,
+honeycomb, kagome and pyrochlore lattices with three engines that share one lattice and model layer, one random-number
+and provenance layer, and one error analysis:
+
+| Engine | Program / Python | Models | Main observables | Checked against |
+|---|---|---|---|---|
+| Directed-loop stochastic series expansion (SSE) | `qmc-sse`, `run_sse`, `SseXxz` | U(1) XXZ: S^zS^z, hopping (S⁺S⁻ + h.c.), longitudinal field, on any lattice after a sign gauge | E, C, uniform and staggered susceptibilities, stiffness, S^z correlations, transverse Green's functions | Bethe ansatz, free fermions, exact diagonalization, the square-lattice ground-state energy (Sandvik 1997) |
+| SSE for transverse-field Ising models | `qmc-tfim`, `run_tfim`, `SseIsing` | S^zS^z, longitudinal and (random) transverse fields; any signs | E, C, M, dM/dT, bond energies, ⟨S^z⟩, ⟨S^x⟩ per sublattice | Jordan–Wigner, free spins, exact diagonalization, ice-state counts |
+| Continuous-time worm | `qmc-worm`, `run_worm`, `Worm` | XXZ plus a transverse field (single-spin flips); pyrochlore hexagon ring-flip moves | E, C, ⟨S^x⟩, Green's functions per sublattice pair | Jordan–Wigner, free fermions, exact diagonalization |
+| Replica exchange in temperature | `pt=1` in `qmc-sse`, `qmc-worm`, `qmc-tfim` | — | swap rates, round trips, flow | exact diagonalization (worm, SSE); predicted SSE swap rates |
+| Pyrochlore ice sampler (classical) | `qmc-ice`, `IceSampler` | 2-in-2-out states, all or one polarization sector | loop statistics | exact uniformity over all 16-site ice states |
+
+Exact references come with the package: dense and sparse exact diagonalization (`qmc_suite.exact`, `qmc_suite.ed`,
+`qmc_suite.tfim`), the Bethe ansatz, free fermions and Jordan–Wigner, and an exporter of any model to
+[QED_Spin](https://github.com/ze-bang/QED_Spin) for larger exact diagonalization (`qmc_suite.qed`, optional).
+
+## Install
+Needs a C++20 compiler (tested with GCC 12 and 13), CMake ≥ 3.20 and Python ≥ 3.10. From a clone:
+
+    pip install .              # or: pip install ".[test]" to run the tests
+
+This builds the engines, installs the Python package `qmc_suite` and puts the programs `qmc-sse`, `qmc-worm`,
+`qmc-tfim`, `qmc-ice` and the front end `qmc` on your PATH (inside the active environment). Nothing needs to be
+sourced. Tested on Linux; macOS builds in continuous integration (without OpenMP the `threads=` option runs serially).
+
+Build options (pass with `pip install . -C cmake.define.QMC_NATIVE=ON`, or `-D...` to CMake):
+`QMC_ARCH=auto` (default: `-march=x86-64-v3` on x86-64 CPUs that have AVX2/FMA, the compiler default elsewhere),
+`QMC_ARCH=none` (portable binaries), `QMC_NATIVE=ON` (`-march=native`), `QMC_LTO=ON` (link-time optimization).
+Results are bit-for-bit reproducible for a given build; see docs/validation.md.
+
+Development build (C++ tests and programs in `build/dev`, Python from the source tree): `make build`, `make test`,
+`make examples`.
+
+## Quick start
+Command line: every option is `key=value`; `--help` lists them with defaults and meanings, a `config=<file.toml>`
+file can hold the same keys, and an unknown key is refused with the closest known one.
+
+    qmc-sse --help
+    qmc-sse model=xxz cluster=chain:L=32 Jz=1 Jxy=1 T=0.0078125 sweeps=32000 therm=4000 seed=1 out=runs/heis32
+    qmc analyze runs/heis32
+
+Each run writes a new folder (`manifest.json` with every option, the build and the seeds; `bins.jsonl`;
+`summary.csv`; `thermo.csv` with one row per temperature, mean and error of every observable; a checkpoint). A folder
+is never overwritten; `resume=1` continues a stopped run, bit-identical to an uninterrupted one.
+
+Python:
+
+    import qmc_suite as q
+    r = q.run_sse("runs/heis32", model="xxz", cluster="chain:L=32", Jz=1, Jxy=1, T=[1 / 128], sweeps=32000, therm=4000)
+    E, dE = r["E"]                       # arrays over r.T
+    print(r.table("E", "C"))
+    from qmc_suite import exact
+    print(exact.bethe_xxz_e0(32, 1.0) / 32)
+
+`run_worm` and `run_tfim` work the same way. The engines and the lattice and model objects are also available in
+process (`q.Cluster`, `q.Model`, `q.SseXxz`, `q.Worm`, `q.SseIsing`, and the drivers `qmc_suite.sse.simulate`,
+`qmc_suite.worm.simulate`, `qmc_suite.tfim.simulate`).
+
+Many runs at once (seeds, temperatures, sizes) on all cores: `qmc batch` (docs/parallel.md):
+
+    qmc batch -j 16 --vary seed=1..64 sse model=xxz cluster=square:L=16 T=0.0625 sweeps=50000 out=runs/sq16_s{seed}
+    qmc combine runs/sq16_s*
+
+The `examples/` folder has six scripts, each under a minute on one core, that compare a run with an exact result.
+
+## Limits
+- **Sign problem.** Only models that are sign-free after a gauge are accepted: ferromagnetic hopping or
+  antiferromagnetic hopping on bipartite lattices (the SSE and the worm); any transverse-field Ising model. Frustrated
+  antiferromagnetic hopping (triangular, kagome, pyrochlore with J± < 0) is refused with the offending terms.
+- The SSE for XXZ models takes no transverse field (use the worm), and the transverse-field Ising SSE no hopping.
+- Pyrochlore spin-ice regime (J± ≲ 0.05 Jzz, T ≪ Jzz): slow relaxation, heavy-tailed Green's-function samples and a
+  noisy SSE specific heat; use long thermalization, the scatter over many seeds, and the worm for C (docs/sse_xxz.md).
+- Replica exchange: SSE ladders need ~√⟨n⟩ more temperatures than worm ladders (`qmc_suite.sse.pt_ladder` builds
+  them); worm replica exchange has been checked up to 128 sites (docs/worm.md).
+- Transverse-field Ising SSE: sites with a transverse field far below T can freeze at low T (flagged; docs/sse_ising.md).
+- Run times of the XXZ SSE differ between seeds (its loop count per sweep is set during thermalization; in one
+  benchmark 2 of 192 seeds took 2.4 and 3.5 times as long as the median), so give `qmc batch` several runs per core
+  (docs/parallel.md).
+
+## Documentation
+- `docs/conventions.md`: spins, terms, lattices, observables (every engine uses these).
+- `docs/sse_xxz.md`, `docs/sse_ising.md`, `docs/worm.md`: methods, estimators, settings and known limits.
+- `docs/parallel.md`: threads, `qmc batch`, clusters, Python threads.
+- `docs/validation.md`: what is checked against what, and how to re-run it.
+- `benchmarks/`: timing of every engine (`bench.py`, `RESULTS.md`).
+
+## Citing
+If you use QMC_Spin in published work, please cite it (`CITATION.cff`): Zhengbang Zhou, QMC_Spin,
+https://github.com/ze-bang/QMC_Spin.
+
+## License
+MIT (`LICENSE`).
