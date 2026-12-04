@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(qmc_suite VERSION 1.0.0 LANGUAGES CXX)
+project(qmc_suite VERSION 1.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
@@ -59,7 +59,7 @@ add_custom_target(build_info ALL
           -P ${CMAKE_SOURCE_DIR}/cmake/build_info.cmake
   BYPRODUCTS ${GEN}/qmc/build_info.h)
 
-add_library(qmc STATIC core/src/lattice.cpp core/src/sse_core.cpp core/src/sse_ising.cpp core/src/sse_xxz.cpp core/src/worm.cpp)
+add_library(qmc STATIC core/src/lattice.cpp core/src/sse_core.cpp core/src/sse_ising.cpp core/src/sse_xxz.cpp core/src/sse_general.cpp core/src/worm.cpp)
 target_include_directories(qmc PUBLIC core/include ${GEN})
 set_target_properties(qmc PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_dependencies(qmc build_info)
@@ -73,11 +73,14 @@ add_executable(qmc-sse apps/qmc_sse.cpp)
 target_link_libraries(qmc-sse PRIVATE qmc)
 add_executable(qmc-worm apps/qmc_worm.cpp)
 target_link_libraries(qmc-worm PRIVATE qmc)
+add_executable(qmc-gsse apps/qmc_gsse.cpp)
+target_link_libraries(qmc-gsse PRIVATE qmc)
 find_package(OpenMP COMPONENTS CXX)
 if(OpenMP_CXX_FOUND)
   target_link_libraries(qmc-tfim PRIVATE OpenMP::OpenMP_CXX)   # replicas in parallel (threads=); bit-identical for any count
   target_link_libraries(qmc-sse PRIVATE OpenMP::OpenMP_CXX)    # temperatures in parallel; bit-identical for any count
   target_link_libraries(qmc-worm PRIVATE OpenMP::OpenMP_CXX)   # temperatures / replicas in parallel; bit-identical for any count
+  target_link_libraries(qmc-gsse PRIVATE OpenMP::OpenMP_CXX)   # temperatures in parallel; bit-identical for any count
 endif()
 
 if(QMC_TESTS)
@@ -95,7 +98,7 @@ if(QMC_PYTHON)
   target_link_libraries(_core PRIVATE qmc)
   if(SKBUILD)
     install(TARGETS _core LIBRARY DESTINATION qmc_suite)
-    install(TARGETS qmc-ice qmc-tfim qmc-sse qmc-worm RUNTIME DESTINATION ${SKBUILD_SCRIPTS_DIR})   # on PATH
+    install(TARGETS qmc-ice qmc-tfim qmc-sse qmc-worm qmc-gsse RUNTIME DESTINATION ${SKBUILD_SCRIPTS_DIR})   # on PATH
   else()
     set_target_properties(_core PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/python/qmc_suite)
   endif()

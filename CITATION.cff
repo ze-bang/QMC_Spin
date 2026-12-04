@@ -1,11 +1,11 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "QMC_Spin"
-abstract: "Quantum Monte Carlo for spin-1/2 lattice models: directed-loop and transverse-field Ising stochastic series expansion, continuous-time worm, replica exchange, with exact references and error analysis."
+abstract: "Quantum Monte Carlo for quantum spin lattice models: directed-loop and transverse-field Ising stochastic series expansion, continuous-time worm, replica exchange, and a general directed-loop SSE for any sign-free spin model read from a spin_model file, with exact references and error analysis."
 authors:
   - family-names: "Zhou"
     given-names: "Zhengbang"
-version: "1.0.0"
+version: "1.1.0"
 license: MIT
 repository-code: "https://github.com/ze-bang/QMC_Spin"
 keywords:

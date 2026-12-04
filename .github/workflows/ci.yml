@@ -1,7 +1,13 @@
 name: CI
 on:
   push:
+    branches: [main]
   pull_request:
+
+# A newer push or pull-request update cancels the run it supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   linux:
@@ -30,6 +36,8 @@ jobs:
           for f in examples/0*.py; do echo "== $f"; python "$f" || exit 1; done
 
   macos:
+    # Public repositories only (macOS minutes are free there and billed 10x on private ones).
+    if: ${{ !github.event.repository.private }}
     runs-on: macos-latest
     timeout-minutes: 30
     continue-on-error: true

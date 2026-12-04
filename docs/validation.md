@@ -22,6 +22,7 @@ or, in a development build, `make test` and `make examples`. The continuous-inte
 | Transverse-field Ising SSE (`qmc-tfim`) | dense ED (8-site disordered pyrochlore in a [111] field), Jordan–Wigner (random open chains), free spins, kagome-ice state counts | `test_tfim.py` |
 | Worm (`qmc-worm`) | dense ED with every term, inhomogeneous couplings and a gauge; Jordan–Wigner; XX rings; hexagon moves against the plain worm | `test_worm.py` |
 | Replica exchange | dense ED (worm and SSE); the predicted SSE swap rate | `test_worm.py` |
+| General SSE (`qmc-gsse`) and spin_model files | detailed balance and least bounce of every exit table; dense ED of every estimator on small models of every kind (spin 1/2, 1, 3/2, mixed; U(1) or not; one-site terms, free sites); the reader, the sign certificate and the refusals; deterministic and resumable run folders | `test_gsse.py`, `test_spinmodel.py` |
 | Run folders, resume, provenance, command line, Python API | bit-identical reruns, resume = uninterrupted run, any thread count = one thread; refusals | `test_runs.py`, `test_cli_api.py` |
 
 ## Larger checks made during development
@@ -37,6 +38,16 @@ this repository, but each can be reproduced with the programs and the exact refe
   checked); hexagon moves against the plain worm at 128 sites.
 - Transverse-field Ising SSE: 16-site pyrochlore clusters against exact results over a wide temperature range; free spins at 432
   sites over 20 disorder realizations and 16 seeds (seed scatter / quoted error 0.95–1.03, no bias).
+- General SSE (`qmc-gsse`), 16 seeds per point: the spin-1 Heisenberg chain (64 sites, T = 1/128) gives the
+  ground-state energy per site −1.401482(24) against −1.401484038971(4) and the Haldane gap 0.4095(22) against
+  0.41050(2) (White and Huse, Phys. Rev. B 48, 3844 (1993)); the spin-1/2 square-lattice Heisenberg antiferromagnet
+  (L = 8–16, β = 2L², fit e∞ + a/L³ + b/L⁴) gives −0.669459(18) per site against −0.669437(5) (Sandvik 1997); the spin-1
+  square lattice (same protocol) gives −2.328007(65) against the series value −2.3279(3) (Zheng, Oitmaa and Hamer,
+  Phys. Rev. B 43, 8321 (1991)); seven sign-free examples of the spin_model library (spin-1/2 XXZ chain, spin-1/2
+  Heisenberg chain in a field, transverse-field Ising chain, spin-1 chain with single-ion anisotropy, spin-3/2 XXZ
+  chain, alternating spin-1/2 / spin-1 chain, 16-site pyrochlore XXZ in local frames) agree with exact diagonalization
+  at three temperatures each (E, C and susceptibilities or ⟨M²⟩, pass rule below; smallest combined p 0.048, largest
+  |z| 2.0); the six examples it does not claim are refused with the reason.
 - Pass rule: per temperature, the observables of one point are compared together by Hotelling's T² with the seeds'
   covariance (`qmc_suite.analysis.hotelling_vs_ref`; Student t for one observable), points are combined
   (`combine_p`), and a set passes at p ≥ 0.01 with no |z| > 4. A χ² of correlated observables as if independent

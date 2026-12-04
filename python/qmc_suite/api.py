@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-PROGRAMS = ("qmc-sse", "qmc-worm", "qmc-tfim", "qmc-ice")
+PROGRAMS = ("qmc-sse", "qmc-worm", "qmc-tfim", "qmc-ice", "qmc-gsse")
 
 
 def find_program(name: str) -> str:
@@ -111,6 +111,8 @@ def run_program(program: str, out, *, quiet: bool = True, **options) -> Result:
     r = subprocess.run(args, capture_output=True, text=True)
     if r.returncode != 0:
         lines = (r.stderr.strip() or r.stdout.strip()).splitlines()
+        if r.returncode == 3:      # qmc-gsse refused the model: every reason
+            raise RuntimeError(r.stderr.strip())
         raise RuntimeError(f"{program} failed (exit {r.returncode}): {lines[-1] if lines else '(no message)'}")
     if not quiet:
         print(r.stdout, end="")

@@ -1,10 +1,12 @@
-"""qmc_suite: quantum Monte Carlo for spin-1/2 lattice models (the Python side of QMC_Spin).
+"""qmc_suite: quantum Monte Carlo for quantum spin lattice models (the Python side of QMC_Spin).
 
 Engines (C++, called through the `qmc-*` programs or in process):
 - directed-loop stochastic series expansion (SSE) for U(1) XXZ models: `run_sse`, `qmc-sse`, `SseXxz`;
 - SSE for transverse-field Ising models: `run_tfim`, `qmc-tfim`, `SseIsing`;
 - continuous-time worm with transverse-field nodes and pyrochlore hexagon moves: `run_worm`, `qmc-worm`, `Worm`;
 - replica exchange in temperature for all three (`pt=1`);
+- general directed-loop SSE for any spin_model/1 file (terms on one or two sites, any S, sign-free under a gauge):
+  `qmc-gsse`, `SseGeneral`, `qmc_suite.spinmodel` (reader, sign certificate, refusals);
 - a classical sampler of the pyrochlore ice manifold: `qmc-ice`, `IceSampler`.
 Shared layers: lattices (`Cluster`), models (`Model`, `xxz`, `pyrochlore_xxz`), RNG streams (`Rng`), error analysis
 (`qmc_suite.analysis`), exact references (`qmc_suite.exact`, `qmc_suite.tfim`, `qmc_suite.ed`, `qmc_suite.qed`).
@@ -16,7 +18,7 @@ import importlib.util
 import os
 import sys
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 
 def _load_core():
@@ -49,6 +51,8 @@ find_gauge, xxz_measure = _core.find_gauge, _core.xxz_measure
 bond_displacements, min_image_displacements = _core.bond_displacements, _core.min_image_displacements
 pyrochlore_bond_displacements = _core.pyrochlore_bond_displacements
 WormSpec, WormTables, Worm, worm_spec, worm_spec_plain = _core.WormSpec, _core.WormTables, _core.Worm, _core.worm_spec, _core.worm_spec_plain
+GModel, GsseTables, SseGeneral, GsseRefusal = _core.GModel, _core.GsseTables, _core.SseGeneral, _core.GsseRefusal
+read_spin_model = _core.read_spin_model
 
 
 def build_info() -> dict:

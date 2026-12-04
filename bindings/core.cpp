@@ -11,6 +11,7 @@
 #include "qmc/lattice.hpp"
 #include "qmc/model.hpp"
 #include "qmc/sse_ising.hpp"
+#include "qmc/sse_general.hpp"
 #include "qmc/sse_xxz.hpp"
 #include "qmc/worm.hpp"
 
@@ -327,4 +328,92 @@ NB_MODULE(_core, m) {
             return s.sample(r, sweeps, &v, max_tries);
         }, nb::arg("rng"), nb::arg("sweeps"), nb::arg("sector") = std::vector<int>{}, nb::arg("max_tries") = 100000)
         .def("n_flippable_hexagons", &IceSampler::n_flippable_hexagons);
+
+    // ---- stage S7: general directed-loop SSE (qmc/sse_general.hpp) ----
+    nb::exception<GsseRefusal>(m, "GsseRefusal", PyExc_RuntimeError);
+    nb::class_<GModel>(m, "GModel")
+        .def_ro("N", &GModel::N).def_ro("twoS", &GModel::twoS).def_ro("name", &GModel::name)
+        .def_ro("spin_model_hash", &GModel::spin_model_hash)
+        .def_prop_ro("n_terms", [](const GModel& g) { return g.terms.size(); })
+        .def("term_text", &GModel::term_text);
+    m.def("read_spin_model", &read_spin_model, nb::arg("json_text"),
+          "A spin_model/1 explicit-form document (JSON text) as the general SSE reads it; raises GsseRefusal for the "
+          "lattice form, infinite models and shortcut terms (expand them with qmc_suite.spinmodel first)");
+    nb::class_<GsseTables>(m, "GsseTables")
+        .def(nb::init<const GModel&, double, const std::string&>(), nb::arg("model"), nb::arg("eps") = -1.0,
+             nb::arg("pattern") = "gauge")
+        .def_ro("N", &GsseTables::N).def_ro("twoS", &GsseTables::twoS).def_ro("shift", &GsseTables::shift)
+        .def_ro("constant", &GsseTables::constant).def_ro("Lambda", &GsseTables::Lambda)
+        .def_ro("gauge", &GsseTables::gauge).def_ro("gauge_text", &GsseTables::gauge_text).def_ro("u1", &GsseTables::u1)
+        .def_ro("pattern", &GsseTables::pattern).def_ro("sectors", &GsseTables::sectors)
+        .def_ro("spin_model_hash", &GsseTables::spin_model_hash)
+        .def("set_pattern", &GsseTables::set_pattern).def("set_sectors", &GsseTables::set_sectors)
+        .def("obs_names", &GsseTables::obs_names).def("summary", &GsseTables::summary)
+        .def("vertex_report", &GsseTables::vertex_report).def("hash", &GsseTables::hash)
+        .def_prop_ro("bonds", [](const GsseTables& t) {
+            std::vector<std::tuple<int, int, int>> v;
+            for (auto& b : t.bonds) v.push_back({b.s[0], b.s[1], b.type});
+            return v;
+        })
+        .def_prop_ro("n_types", [](const GsseTables& t) { return t.types.size(); })
+        .def("type_info", [](const GsseTables& t, int k) {
+            const auto& y = t.types.at(k);
+            return nb::make_tuple(y.ns, y.d[0], y.d[1], y.eps, y.C, y.Wmax, y.bounce_weight, y.max_bounce, y.nbonds);
+        })
+        .def("weights", [](const GsseTables& t, int k) { return t.types.at(k).W; })
+        .def("exit_probs", [](const GsseTables& t, int k, int s, int e, int dir) {
+            // probabilities (not cumulative) of the 2 nleg exits (x, dir') of state s entered at leg e with dir
+            const auto& y = t.types.at(k);
+            const int L = y.nleg;
+            const double* P = &y.Pc.at(((size_t(s) * L + e) * 2 + dir) * 2 * L);
+            std::vector<double> p(2 * L);
+            double prev = 0;
+            for (int x = 0; x < 2 * L; ++x) { p[x] = P[x] - prev; prev = P[x]; }
+            return p;
+        })
+        .def("open_exit_probs", [](const GsseTables& t, int k, int s, int e, int dir) {
+            // open loops: the 2 nleg exits and death (last) of state s entered at leg e with dir
+            const auto& y = t.types.at(k);
+            const int L = y.nleg;
+            const double* P = &y.Pd.at(((size_t(s) * L + e) * 2 + dir) * (2 * L + 1));
+            std::vector<double> p(2 * L + 1);
+            double prev = 0;
+            for (int x = 0; x <= 2 * L; ++x) { p[x] = P[x] - prev; prev = P[x]; }
+            return p;
+        })
+        .def("birth_probs", [](const GsseTables& t, int k, int s) {
+            // open loops: birth from state s at the 2 nleg exits, last = no loop
+            const auto& y = t.types.at(k);
+            const int L = y.nleg;
+            const double* P = &y.Pb.at(size_t(s) * (2 * L + 1));
+            std::vector<double> p(2 * L + 1);
+            double prev = 0;
+            for (int x = 0; x <= 2 * L; ++x) { p[x] = P[x] - prev; prev = P[x]; }
+            return p;
+        })
+        .def_ro("has_odd", &GsseTables::has_odd);
+    nb::class_<SseGeneral>(m, "SseGeneral")
+        .def(nb::init<const GsseTables&, double>(), nb::keep_alive<1, 2>())
+        .def_rw("beta", &SseGeneral::beta).def_rw("adapt", &SseGeneral::adapt).def_rw("nloops", &SseGeneral::nloops)
+        .def_rw("loop_cap", &SseGeneral::loop_cap).def_ro("n", &SseGeneral::n).def_rw("q", &SseGeneral::q)
+        .def_prop_ro("cutoff", [](const SseGeneral& s) { return s.ops.size(); })
+        .def("randomize", &SseGeneral::randomize, nb::arg("rng"), nb::arg("cutoff") = 64)
+        .def("sweep", &SseGeneral::sweep, nb::arg("rng"), nb::arg("allow_grow") = true)
+        .def("measure", [](const SseGeneral& s) { std::vector<double> o; s.measure(o); return o; })
+        .def("check", &SseGeneral::check).def("reset_stats", &SseGeneral::reset_stats)
+        .def("stats", [](const SseGeneral& s) {
+            return nb::make_tuple(s.grow_events, s.loops, s.loop_steps, s.bounces, s.aborts, s.sweeps, s.nostart);
+        })
+        // sweeps updates; returns the samples (sweeps x n_obs) as a flat array
+        .def("run", [](SseGeneral& s, Rng& r, int sweeps, bool measure) {
+            std::vector<double> all, o;
+            {
+                nb::gil_scoped_release nogil;
+                for (int k = 0; k < sweeps; ++k) {
+                    s.sweep(r, true);
+                    if (measure) { s.measure(o); all.insert(all.end(), o.begin(), o.end()); }
+                }
+            }
+            return to_np(std::move(all));
+        }, nb::arg("rng"), nb::arg("sweeps"), nb::arg("measure") = true);
 }

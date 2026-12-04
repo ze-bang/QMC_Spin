@@ -1,15 +1,17 @@
 # QMC_Spin
 
-Quantum Monte Carlo for spin-1/2 lattice models: a C++20 library with command-line programs and a Python package
+Quantum Monte Carlo for quantum spin lattice models: a C++20 library with command-line programs and a Python package
 (`qmc_suite`). It samples finite-temperature equilibrium of sign-free spin models on chains, square, triangular,
-honeycomb, kagome and pyrochlore lattices with three engines that share one lattice and model layer, one random-number
-and provenance layer, and one error analysis:
+honeycomb, kagome and pyrochlore lattices, and of any sign-free model with terms on one or two sites and any spin S
+read from a `spin_model` file, with four engines that share one lattice and model layer, one random-number and
+provenance layer, and one error analysis:
 
 | Engine | Program / Python | Models | Main observables | Checked against |
 |---|---|---|---|---|
 | Directed-loop stochastic series expansion (SSE) | `qmc-sse`, `run_sse`, `SseXxz` | U(1) XXZ: S^zS^z, hopping (S⁺S⁻ + h.c.), longitudinal field, on any lattice after a sign gauge | E, C, uniform and staggered susceptibilities, stiffness, S^z correlations, transverse Green's functions | Bethe ansatz, free fermions, exact diagonalization, the square-lattice ground-state energy (Sandvik 1997) |
 | SSE for transverse-field Ising models | `qmc-tfim`, `run_tfim`, `SseIsing` | S^zS^z, longitudinal and (random) transverse fields; any signs | E, C, M, dM/dT, bond energies, ⟨S^z⟩, ⟨S^x⟩ per sublattice | Jordan–Wigner, free spins, exact diagonalization, ice-state counts |
 | Continuous-time worm | `qmc-worm`, `run_worm`, `Worm` | XXZ plus a uniform or per-site random transverse field (single-spin flips); pyrochlore hexagon ring-flip moves; pyrochlore field along any direction in local frames (`field=`) | E, C, ⟨S^x⟩, Green's functions per sublattice pair; with `field=`: projected M, dM/dT, χ, ⟨S^z⟩ per sublattice | Jordan–Wigner, free fermions, exact diagonalization, `qmc-tfim` |
+| General directed-loop SSE | `qmc-gsse`, `SseGeneral`, `qmc_suite.spinmodel` (`run_gsse`) | any `spin_model/1` file whose terms act on one or two sites, any spin S per site (mixed allowed), U(1) or not, sign-free after a rotation by π about the local z axis of some sites; every other model is refused with the reason | E, C, M, uniform and staggered susceptibilities, energies of total-S^z sectors (gaps) | exact diagonalization (seven sign-free spin_model examples with spin 1/2, 1, 3/2 and mixed spins), the spin-1 chain ground-state energy and Haldane gap (White and Huse 1993), the spin-1/2 (Sandvik 1997) and spin-1 (series expansion, Zheng, Oitmaa and Hamer 1991) square-lattice ground-state energies |
 | Replica exchange in temperature | `pt=1` in `qmc-sse`, `qmc-worm`, `qmc-tfim` | — | swap rates, round trips, flow | exact diagonalization (worm, SSE); predicted SSE swap rates |
 | Pyrochlore ice sampler (classical) | `qmc-ice`, `IceSampler` | 2-in-2-out states, all or one polarization sector | loop statistics | exact uniformity over all 16-site ice states |
 
@@ -23,8 +25,10 @@ Needs a C++20 compiler (tested with GCC 12 and 13), CMake ≥ 3.20 and Python �
     pip install .              # or: pip install ".[test]" to run the tests
 
 This builds the engines, installs the Python package `qmc_suite` and puts the programs `qmc-sse`, `qmc-worm`,
-`qmc-tfim`, `qmc-ice` and the front end `qmc` on your PATH (inside the active environment). Nothing needs to be
-sourced. Tested on Linux; macOS builds in continuous integration (without OpenMP the `threads=` option runs serially).
+`qmc-tfim`, `qmc-gsse`, `qmc-ice` and the front end `qmc` on your PATH (inside the active environment). It also
+installs [spin_model](https://github.com/ze-bang/spin_model) (MIT), the model-file package that `qmc_suite.spinmodel`
+reads, at a pinned commit (fetched from GitHub). Nothing needs to be sourced. Tested on Linux; macOS builds in
+continuous integration (without OpenMP the `threads=` option runs serially).
 
 Build options (pass with `pip install . -C cmake.define.QMC_NATIVE=ON`, or `-D...` to CMake):
 `QMC_ARCH=auto` (default: `-march=x86-64-v3` on x86-64 CPUs that have AVX2/FMA, the compiler default elsewhere),
@@ -32,7 +36,7 @@ Build options (pass with `pip install . -C cmake.define.QMC_NATIVE=ON`, or `-D..
 Results are bit-for-bit reproducible for a given build; see docs/validation.md.
 
 Development build (C++ tests and programs in `build/dev`, Python from the source tree): `make build`, `make test`,
-`make examples`.
+`make examples`. It needs numpy, scipy, pytest and spin_model installed, or `SPIN_MODEL_SRC` set to a spin_model clone.
 
 ## Quick start
 Command line: every option is `key=value`; `--help` lists them with defaults and meanings, a `config=<file.toml>`
@@ -66,10 +70,20 @@ Many runs at once (seeds, temperatures, sizes) on all cores: `qmc batch` (docs/p
 
 The `examples/` folder has six scripts, each under a minute on one core, that compare a run with an exact result.
 
+**Any spin model from a model file** (`spin_model/1`, the format of the `spin_model` package): `qmc-gsse` runs every
+model whose terms act on one or two sites, with any spin S per site, once a rotation by pi about the local z axis of
+some sites removes the sign problem; anything else is refused with the reason (docs/sse_general.md):
+
+    python -m qmc_suite.spinmodel certificate model.json             # sign-free? under which gauge?
+    python -m qmc_suite.spinmodel explicit model.json > model.x.json # the explicit form qmc-gsse reads
+    qmc-gsse model=model.x.json T=0.5,1 sweeps=100000 therm=10000 seed=1 out=runs/x
+
 ## Limits
 - **Sign problem.** Only models that are sign-free after a gauge are accepted: ferromagnetic hopping or
-  antiferromagnetic hopping on bipartite lattices (the SSE and the worm); any transverse-field Ising model. Frustrated
-  antiferromagnetic hopping (triangular, kagome, pyrochlore with J± < 0) is refused with the offending terms.
+  antiferromagnetic hopping on bipartite lattices (the SSE and the worm); any transverse-field Ising model; with
+  `qmc-gsse`, any one- or two-site terms of any spin S that a rotation by pi about local z on some sites makes
+  sign-free. Frustrated antiferromagnetic hopping (triangular, kagome, pyrochlore with J± < 0), complex couplings and
+  terms on three or more sites are refused with the offending terms.
 - The SSE for XXZ models takes no transverse field (use the worm), and the transverse-field Ising SSE no hopping.
 - Pyrochlore spin-ice regime (J± ≲ 0.05 Jzz, T ≪ Jzz): slow relaxation, heavy-tailed Green's-function samples and a
   noisy SSE specific heat; use long thermalization, the scatter over many seeds, and the worm for C (docs/sse_xxz.md).
@@ -83,6 +97,7 @@ The `examples/` folder has six scripts, each under a minute on one core, that co
 ## Documentation
 - `docs/conventions.md`: spins, terms, lattices, observables (every engine uses these).
 - `docs/sse_xxz.md`, `docs/sse_ising.md`, `docs/worm.md`: methods, estimators, settings and known limits.
+- `docs/sse_general.md`: `qmc-gsse` and spin_model files (any S, any one- or two-site terms; refusals).
 - `docs/parallel.md`: threads, `qmc batch`, clusters, Python threads.
 - `docs/validation.md`: what is checked against what, and how to re-run it.
 - `benchmarks/`: timing of every engine (`bench.py`, `RESULTS.md`).
