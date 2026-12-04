@@ -11,6 +11,22 @@
 //   model=pyrochlore: H = Jzz sum S^z S^z - Jpm sum (S+S- + h.c.) - h sum S^z - lam sum (S+ + S-)  (Jpm >= 0, lam >= 0)
 //   model=xxz:        H = Jz sum S^z S^z + Jxy sum (S^x S^x + S^y S^y) - h sum S^z - lam sum (S+ + S-) on neighbour
 //                     shell `shell` of any lattice; bc=open drops the boundary bond of a chain (L >= 3)
+//   field=x,y,z (model=pyrochlore): the field term becomes -h sum_i (n.z_i) S^z_i, n = field/|field|, z_i the local
+//                     axes, and the transverse term - sum_i Delta_i S^x_i (Delta_i = 2 lam, or per site, below), as
+//                     qmc-tfim, plus the hop term: H = Jzz sum S^z S^z - Jpm sum (S+S- + h.c.) - h sum (n.z_i) S^z_i
+//                     - sum Delta_i S^x_i. thermo.csv then also has Mn = (4/N) sum_i (n.z_i) <S^z_i> (per tetrahedron,
+//                     saturation 1; qmc-tfim's M), dMndT, chin = dMn/dh and Sz<g> (<S^z> per site of sublattice g),
+//                     from time-averaged S^z at 4 fixed points per sweep (qmc/worm.hpp)
+//   per-site transverse fields: dist=delta|halflorentz|gauss|box (value; W, cutoff; mean, sigma; lo, hi) with
+//                     disorder_seed and realization (the draw of qmc-tfim: Rng(disorder_seed, realization)), or
+//                     delta_file=<one Delta_i per line>: H gets - sum_i Delta_i S^x_i (lam_i = Delta_i / 2) in place of
+//                     lam (both models); disorder.json records the Delta_i. Delta_i >= 0 with Jpm >= 0 is sign-free.
+//   lineflip=<p>      after each Z-sector update, with probability p, flip the world line of a random kink-free site
+//                     (Metropolis; qmc/worm.hpp). auto (default) = 1 with field= or per-site Delta_i, 0 otherwise:
+//                     a direct move for a site with Delta_i = 0 at Jpm = 0 (the worm reaches it only by wrapping).
+//   fieldmove=<r>     after each Z-sector update, r local field-node moves on average (pair insert, pair remove, node
+//                     shift; qmc/worm.hpp). auto (default) = 1 with field= or per-site Delta_i (if any Delta_i > 0 or
+//                     lam > 0), 0 otherwise. Without them, many field nodes (large Delta_i / T) relax very slowly.
 //
 //   qmc-worm [config=<file.toml>] model=pyrochlore cluster=pyrochlore:L=1 Jpm=0.04 lam=0 T=0.1,0.05 (or Tmin, Tmax, nT)
 //            steps=<worm updates per sweep, default N> therm=<sweeps> sweeps=<sweeps> bin=<sweeps per bin> seed=1
@@ -31,8 +47,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <sstream>
 
 #ifdef _OPENMP
@@ -45,6 +63,7 @@
 #include "qmc/jackknife.hpp"
 #include "qmc/pt.hpp"
 #include "qmc/slots.hpp"
+#include "qmc/sse_ising.hpp"
 #include "qmc/sse_xxz.hpp"
 #include "qmc/worm.hpp"
 
@@ -76,6 +95,9 @@ static void put_worm(Checkpoint& c, const std::string& p, const Worm& w) {
     for (int k = 0; k < 8; ++k) { st.push_back(w.att[k]); st.push_back(w.acc[k]); }
     for (int k = 0; k < 3; ++k) { st.push_back(w.hatt[k]); st.push_back(w.hacc[k]); st.push_back(w.hblk[k]); }
     c.put_vec(p + "stats", st);
+    if (w.lineflip_rate > 0) c.put_vec(p + "lstats", std::vector<uint64_t>{w.latt, w.lacc, w.lblk});
+    if (w.fieldmove_rate > 0)
+        c.put_vec(p + "fstats", std::vector<uint64_t>{w.fatt[0], w.facc[0], w.fatt[1], w.facc[1], w.fatt[2], w.facc[2]});
 }
 
 static void get_worm(const Checkpoint& c, const std::string& p, Worm& w) {
@@ -93,6 +115,14 @@ static void get_worm(const Checkpoint& c, const std::string& p, Worm& w) {
     const auto st = c.get_vec<uint64_t>(p + "stats");
     for (int k = 0; k < 8; ++k) { w.att[k] = st.at(2 * k); w.acc[k] = st.at(2 * k + 1); }
     for (int k = 0; k < 3; ++k) { w.hatt[k] = st.at(16 + 3 * k); w.hacc[k] = st.at(17 + 3 * k); w.hblk[k] = st.at(18 + 3 * k); }
+    if (w.lineflip_rate > 0) {
+        const auto ls = c.get_vec<uint64_t>(p + "lstats");
+        w.latt = ls.at(0); w.lacc = ls.at(1); w.lblk = ls.at(2);
+    }
+    if (w.fieldmove_rate > 0) {
+        const auto fs = c.get_vec<uint64_t>(p + "fstats");
+        for (int k = 0; k < 3; ++k) { w.fatt[k] = fs.at(2 * k); w.facc[k] = fs.at(2 * k + 1); }
+    }
 }
 
 int main(int argc, char** argv) {
@@ -105,6 +135,24 @@ int main(int argc, char** argv) {
         {"Jxy", "1", "model=xxz: S^x S^x + S^y S^y coupling"},
         {"h", "0", "longitudinal field, -h sum S^z"},
         {"lam", "0", "transverse field, -lam sum (S+ + S-) (lam >= 0)"},
+        {"field", "", "model=pyrochlore: field direction n (cubic axes, e.g. 1,1,1): -h sum (n.z_i) S^z_i in the local frames, "
+                      "and Mn, dMndT, chin, Sz<g> in thermo.csv (empty: -h sum S^z_i)"},
+        {"dist", "", "per-site transverse fields Delta_i, - sum Delta_i S^x_i in place of lam: delta (value) | halflorentz "
+                     "(W, cutoff) | gauss (mean, sigma) | box (lo, hi); empty = none"},
+        {"W", "1", "dist=halflorentz: half width"},
+        {"cutoff", "0", "dist=halflorentz: largest Delta (> 0)"},
+        {"mean", "0", "dist=gauss: mean"},
+        {"sigma", "1", "dist=gauss: standard deviation"},
+        {"lo", "0", "dist=box: lower end"},
+        {"hi", "1", "dist=box: upper end"},
+        {"value", "0", "dist=delta: Delta of every site"},
+        {"delta_file", "", "file with one Delta_i per line (overrides dist)"},
+        {"disorder_seed", "1", "seed of the disorder draw"},
+        {"realization", "0", "disorder realization (stream of the disorder draw)"},
+        {"lineflip", "auto", "probability of a world-line flip of a random kink-free site after each Z-sector update "
+                             "(auto: 1 with field= or per-site Delta_i, else 0)"},
+        {"fieldmove", "auto", "local field-node moves (pair insert, pair remove, shift) per Z-sector update, >= 0 "
+                              "(auto: 1 with field= or per-site Delta_i if the model has a transverse field, else 0)"},
         {"Jzz", "1", "model=pyrochlore: S^z S^z coupling"},
         {"Jpm", "0.04", "model=pyrochlore: -Jpm (S+S- + h.c.); Jpm >= 0 is sign-free"},
         {"bc", "periodic", "periodic | open (model=xxz chain: drops the boundary bond)"},
@@ -140,6 +188,7 @@ int main(int argc, char** argv) {
         "  qmc-worm model=pyrochlore cluster=pyrochlore:L=2 Jpm=0.04 T=0.1,0.05 sweeps=10000 therm=1000 seed=1 out=runs/x";
     std::map<std::string, std::string> a, cli;
     if (const int rc = parse_command_line(argc, argv, "qmc-worm", usage, spec, a, cli); rc >= 0) return rc;
+    const std::vector<OptSpec>& opts = spec;
     try {
         std::cout << build_line("qmc-worm") << std::endl;
         apply_config_and_command_line(a, cli, spec);
@@ -177,16 +226,73 @@ int main(int argc, char** argv) {
 
         Model model(N);
         const double lam = std::stod(a["lam"]);
+        // field direction and per-site transverse fields (opt-in: without these keys the model is the one above)
+        const bool fieldmode = !a["field"].empty();
+        const bool disorder = !a["delta_file"].empty() || !a["dist"].empty();
+        std::array<double, 3> fdir{0, 0, 0};
+        if (fieldmode) {
+            const auto fv = parse_list(a["field"]);
+            if (fv.size() != 3 || !(std::abs(fv[0]) + std::abs(fv[1]) + std::abs(fv[2]) > 0))
+                throw std::runtime_error("field=x,y,z: a nonzero direction in cubic axes");
+            if (a["model"] != "pyrochlore") throw std::runtime_error("field= needs model=pyrochlore (local z axes)");
+            fdir = {fv[0], fv[1], fv[2]};
+        }
+        DisorderSpec ds;
+        ds.dist = a["dist"]; ds.W = std::stod(a["W"]); ds.cutoff = std::stod(a["cutoff"]); ds.mean = std::stod(a["mean"]);
+        ds.sigma = std::stod(a["sigma"]); ds.lo = std::stod(a["lo"]); ds.hi = std::stod(a["hi"]); ds.value = std::stod(a["value"]);
+        const uint64_t dseed = std::stoull(a["disorder_seed"]), real = std::stoull(a["realization"]);
+        std::vector<double> delta;
+        if (disorder) {
+            if (lam != 0) throw std::runtime_error("lam and per-site Delta_i (dist= or delta_file=) exclude each other");
+            if (!a["delta_file"].empty()) {
+                std::ifstream in(a["delta_file"]);
+                if (!in) throw std::runtime_error("cannot read delta_file " + a["delta_file"]);
+                double x;
+                while (in >> x) delta.push_back(x);
+                if (!in.eof()) throw std::runtime_error("delta_file: not a list of numbers");
+                if ((int)delta.size() != N) throw std::runtime_error("delta_file must hold one Delta per site (" + std::to_string(N) + ")");
+            } else delta = draw_disorder(ds, N, dseed, real);
+            for (double d : delta) if (!std::isfinite(d)) throw std::runtime_error("Delta_i must be finite");
+        }
+        auto add_hx = [&](Model& m) {
+            std::vector<std::vector<int>> s;
+            std::vector<double> amp;
+            for (int i = 0; i < N; ++i) { s.push_back({i}); amp.push_back(delta[i] / 2); }
+            m.add("hx", s, amp);
+        };
         if (a["model"] == "pyrochlore") {
-            model = pyrochlore_xxz(cl, std::stod(a["Jzz"]), std::stod(a["Jpm"]), std::stod(a["h"]), lam);
+            const double Jzz = std::stod(a["Jzz"]), Jpm = std::stod(a["Jpm"]), h = std::stod(a["h"]);
+            if (fieldmode) {
+                model = pyrochlore_rtfim(cl, Jzz, h, fdir, disorder ? delta : std::vector<double>(N, 2 * lam));
+                if (Jpm != 0) {
+                    std::vector<std::vector<int>> b;
+                    for (const Term& t : model.terms) if (t.kind == "zz") b = t.sites;
+                    model.add("hop", b, std::vector<double>(b.size(), Jpm));
+                }
+            } else {
+                model = pyrochlore_xxz(cl, Jzz, Jpm, h, disorder ? 0.0 : lam);
+                if (disorder) add_hx(model);
+            }
         } else if (a["model"] == "xxz") {
             model = xxz(cl, std::stoi(a["shell"]), std::stod(a["Jz"]), std::stod(a["Jxy"]), std::stod(a["h"]));
-            if (lam != 0) {
+            if (disorder) add_hx(model);
+            else if (lam != 0) {
                 std::vector<std::vector<int>> s;
                 for (int i = 0; i < N; ++i) s.push_back({i});
                 model.add("hx", s, std::vector<double>(N, lam));
             }
         } else throw std::runtime_error("model=pyrochlore|xxz");
+        double lfr = 0.0;
+        if (a["lineflip"] == "auto") lfr = (fieldmode || disorder) ? 1.0 : 0.0;
+        else lfr = std::stod(a["lineflip"]);
+        if (!(lfr >= 0 && lfr <= 1)) throw std::runtime_error("lineflip: auto or a probability in [0, 1]");
+        double fmr = 0.0;
+        if (a["fieldmove"] == "auto") {
+            bool anyfield = lam != 0;
+            for (double d : delta) anyfield = anyfield || d != 0;
+            fmr = ((fieldmode || disorder) && anyfield) ? 1.0 : 0.0;
+        } else fmr = std::stod(a["fieldmove"]);
+        if (!(fmr >= 0 && fmr <= 64)) throw std::runtime_error("fieldmove: auto or a rate in [0, 64]");
         if (a["bc"] == "open") {
             if (cl.uc.name != "chain" || N < 3) throw std::runtime_error("bc=open: chains with L >= 3 only");
             for (auto& t : model.terms) {
@@ -201,7 +307,17 @@ int main(int argc, char** argv) {
             if (!model.is_sign_free() && !find_gauge(model))
                 throw std::runtime_error("sign problem: the hop signs are frustrated, so no gauge makes this model sign-free (the worm refuses it)");
         } else if (a["gauge"] != "none") throw std::runtime_error("gauge=auto|none");
-        const WormSpec spec = worm_spec(cl, hexr > 0);
+        WormSpec wspec = worm_spec(cl, hexr > 0);
+        if (fieldmode) {   // Mn = (4/N) sum_i (n.z_i) S^z_i, the weights of the field term
+            const double fn = std::sqrt(fdir[0] * fdir[0] + fdir[1] * fdir[1] + fdir[2] * fdir[2]);
+            wspec.mw.resize(N);
+            for (int i = 0; i < N; ++i) {
+                const auto z = pyrochlore_local_z(cl.sub[i]);
+                wspec.mw[i] = (fdir[0] * z[0] + fdir[1] * z[1] + fdir[2] * z[2]) / fn;
+            }
+            wspec.mnorm = N / 4.0;
+        }
+        const WormSpec& spec = wspec;
         const WormTables tab(model, spec);
         if (hexr > 0 && spec.hexes.empty()) throw std::runtime_error("hex > 0 needs a pyrochlore cluster with usable hexagons");
         if (hexr > 0 && !(tab.hex_t > 0)) throw std::runtime_error("hex > 0 needs a uniform hop amplitude on the hexagons");
@@ -212,12 +328,28 @@ int main(int argc, char** argv) {
                   iM = idx("M"), iq0 = idx("q0"), ig0 = idx("gZ" + spec.group_names[0] + "_" + spec.group_names[0]);
         if (iZ != 0 || ieZ != 1 || ie2Z != 2 || ikZ != 3 || ixZ != 4 || iM != 5 || iq0 != 7 || ig0 != 8) throw std::logic_error("worm observable order");
         const int ng = tab.ngroup;
+        const bool pm = !spec.mw.empty();          // projected magnetization (field=)
+        const int iZm = idx("Zm"), iMnZ = idx("MnZ"), iMn2Z = idx("Mn2Z"), iEmZ = idx("EmZ"), iMnEZ = idx("MnEZ"),
+                  iSzZ = idx("Sz" + spec.group_names[0] + "Z");
+        if (pm && (iZm != 8 + ng * ng || iMnZ != iZm + 1 || iMn2Z != iZm + 2 || iEmZ != iZm + 3 || iMnEZ != iZm + 4 ||
+                   iSzZ != iZm + 5 || nobs != iZm + 5 + ng))
+            throw std::logic_error("worm observable order (projected magnetization)");
         std::cout << tab.summary() << "\n";
 
         RunFolder rf(a["out"], resume, a["allow_dirty"] == "1");
+        // keys added with the field / per-site Delta options enter the checkpoint hash only when set, so a run without
+        // them hashes as before
+        const std::set<std::string> later = {"field", "dist", "W", "cutoff", "mean", "sigma", "lo", "hi", "value",
+                                             "delta_file", "disorder_seed", "realization", "lineflip", "fieldmove"};
+        auto at_default = [&](const std::string& k) {
+            for (const auto& o : opts) if (o.key == k) return a.at(k) == o.dflt;
+            return false;
+        };
         std::string cfg;
         for (auto& [k, v] : a)
-            if (k != "resume" && k != "stop_after" && k != "threads" && k != "allow_dirty" && k != "ckpt_every" && k != "config") cfg += k + "=" + v + "\n";
+            if (k != "resume" && k != "stop_after" && k != "threads" && k != "allow_dirty" && k != "ckpt_every" && k != "config" &&
+                !(later.count(k) && at_default(k)))
+                cfg += k + "=" + v + "\n";
         const uint64_t cfg_hash = Checkpoint::fnv(cfg + model.canonical());
 
         // replicas (objects) and slots: anneal 1 object walking the slots from hot to cold; otherwise one object per slot
@@ -227,6 +359,8 @@ int main(int argc, char** argv) {
         for (int o = 0; o < nobj; ++o) {
             W.emplace_back(tab, 1.0 / (anneal ? Ts.back() : Ts[o]));
             W.back().hex_rate = hexr;
+            W.back().lineflip_rate = lfr;
+            W.back().fieldmove_rate = fmr;
             rng.emplace_back(seed, (stream << 20) + o);
         }
         Rng ptrng(seed, (stream << 20) + ((1u << 20) - 1));
@@ -242,11 +376,15 @@ int main(int argc, char** argv) {
         // anneal: the one chain's move counters, kept per temperature when it leaves that temperature (they are reset
         // when it arrives)
         constexpr int NSTAT = 25;
-        std::vector<uint64_t> slot_stats(size_t(nT) * NSTAT, 0);
+        std::vector<uint64_t> slot_stats(size_t(nT) * NSTAT, 0), slot_lstats(size_t(nT) * 3, 0), slot_fstats(size_t(nT) * 6, 0);
         auto keep_stats = [&](int k, const Worm& w) {
             uint64_t* q = &slot_stats[size_t(k) * NSTAT];
             for (int m = 0; m < 8; ++m) { q[m] = w.att[m]; q[8 + m] = w.acc[m]; }
             for (int m = 0; m < 3; ++m) { q[16 + m] = w.hatt[m]; q[19 + m] = w.hacc[m]; q[22 + m] = w.hblk[m]; }
+            uint64_t* l = &slot_lstats[size_t(k) * 3];
+            l[0] = w.latt; l[1] = w.lacc; l[2] = w.lblk;
+            uint64_t* f = &slot_fstats[size_t(k) * 6];
+            for (int m = 0; m < 3; ++m) { f[2 * m] = w.fatt[m]; f[2 * m + 1] = w.facc[m]; }
         };
         int64_t step = 0;
         uint64_t bins_written = 0;
@@ -300,6 +438,8 @@ int main(int argc, char** argv) {
             eta_slot = c.get_vec<double>("eta_slot"); wz = c.get_vec<double>("wz"); wg = c.get_vec<double>("wg");
             el_slot = c.get_vec<double>("el_slot"); sw_slot = c.get_vec<uint64_t>("sw_slot");
             slot_stats = c.get_vec<uint64_t>("slot_stats");
+            if (lfr > 0) slot_lstats = c.get_vec<uint64_t>("slot_lstats");
+            if (fmr > 0) slot_fstats = c.get_vec<uint64_t>("slot_fstats");
             c.get_rng("ptrng", ptrng);
             if (pt) drv.get(c, "pt.");
             step = c.get_val<int64_t>("step");
@@ -321,6 +461,16 @@ int main(int argc, char** argv) {
                 W[o].init(occ);
                 W[o].eta = eta_slot[anneal ? nT - 1 : o];
             }
+            if (disorder) {   // same layout as qmc-tfim's disorder.json
+                std::ostringstream d;
+                d << "{\"dist\": " << json_str(ds.dist) << ", \"W\": " << json_num(ds.W) << ", \"cutoff\": " << json_num(ds.cutoff)
+                  << ", \"mean\": " << json_num(ds.mean) << ", \"sigma\": " << json_num(ds.sigma) << ", \"lo\": " << json_num(ds.lo)
+                  << ", \"hi\": " << json_num(ds.hi) << ", \"value\": " << json_num(ds.value) << ", \"delta_file\": "
+                  << json_str(a["delta_file"]) << ", \"disorder_seed\": " << dseed << ", \"realization\": " << real << ", \"delta\": [";
+                for (int i = 0; i < N; ++i) d << (i ? ", " : "") << json_num(delta[i]);
+                d << "]}\n";
+                RunFolder::write_atomic(rf.dir / "disorder.json", d.str());
+            }
         }
         start_record();
         auto write_manifest = [&](const std::string& tail) {
@@ -341,7 +491,14 @@ int main(int argc, char** argv) {
             for (int o = 0; o < nobs; ++o) man << (o ? ", " : "") << json_str(names[o]);
             man << "], \"units\": \"raw per-sweep sums over the steps of a sweep divided by the steps (WormTables::obs_names); "
                    "thermo.csv: E, C, X, k, M, G<a>_<b>, Gs, Gc, chiE, chi111 per site; G_ij = int_0^beta <S+_i(tau) S-_j + "
-                   "S-_i(tau) S+_j> dtau; X = sum (S+ + S-)\", \"host\": " << json_str(hostname())
+                   "S-_i(tau) S+_j> dtau; X = sum (S+ + S-)" << (pm ? "; Mn = (4/N) sum (n.z_i) S^z_i per tetrahedron, "
+                   "chin = dMn/dh, dMndT, Sz<g> per site of group g, from time averages at 4 points per sweep" : "") << "\"";
+            if (fieldmode) man << ", \"field_direction\": [" << json_num(fdir[0]) << ", " << json_num(fdir[1]) << ", " << json_num(fdir[2]) << "]";
+            if (disorder) man << ", \"disorder\": {\"realization\": " << real << ", \"source\": "
+                              << json_str(a["delta_file"].empty() ? "dist=" + ds.dist : "delta_file") << "}";
+            if (lfr > 0) man << ", \"lineflip\": " << json_num(lfr);
+            if (fmr > 0) man << ", \"fieldmove\": " << json_num(fmr);
+            man << ", \"host\": " << json_str(hostname())
                 << ", \"slurm_job_id\": " << json_str(env_or("SLURM_JOB_ID", "")) << ", \"written\": " << json_str(now_iso());
             rf.write_manifest(man.str() + tail + "}\n");
         };
@@ -364,6 +521,8 @@ int main(int argc, char** argv) {
             }
             c.put_vec("Ts", Ts); c.put_vec("eta_slot", eta_slot); c.put_vec("wz", wz); c.put_vec("wg", wg);
             c.put_vec("el_slot", el_slot); c.put_vec("sw_slot", sw_slot); c.put_vec("slot_stats", slot_stats);
+            if (lfr > 0) c.put_vec("slot_lstats", slot_lstats);
+            if (fmr > 0) c.put_vec("slot_fstats", slot_fstats);
             c.put_rng("ptrng", ptrng);
             if (pt) drv.put(c, "pt.");
             c.put_val("step", step);
@@ -507,10 +666,15 @@ int main(int argc, char** argv) {
         Th << "T,E,dE,C,dC,X,dX,k,dk,PG,dPG,M,dM,q0,dq0";
         for (auto& g : gnames) Th << "," << g << ",d" << g;
         if (spec.pyrochlore) Th << ",Gs,dGs,Gc,dGc,chiE,dchiE,chi111,dchi111";
+        if (pm) {
+            Th << ",Mn,dMn,dMndT,ddMndT,chin,dchin";
+            for (int g = 0; g < ng; ++g) Th << ",Sz" << spec.group_names[g] << ",dSz" << spec.group_names[g];
+        }
         Th << ",flags\n";
         Wc << "slot,T,eta_beta_N,PG,events_per_site,acc_create,acc_close,acc_shift,acc_jump,acc_unjump,acc_unpark,acc_park,"
               "hex_insert_acc,hex_insert_blk,hex_insert_att,hex_remove_acc,hex_remove_blk,hex_remove_att,hex_shift_acc,"
-              "hex_shift_blk,hex_shift_att,steps_per_second\n";
+              "hex_shift_blk,hex_shift_att,steps_per_second" << (lfr > 0 ? ",line_flip_acc,line_flip_blk,line_flip_att" : "")
+           << (fmr > 0 ? ",field_insert_acc,field_insert_att,field_remove_acc,field_remove_att,field_shift_att" : "") << "\n";
         for (int k = 0; k < nT; ++k) {
             const double beta = 1.0 / Ts[k];
             const auto& B = allbins[k];
@@ -528,14 +692,22 @@ int main(int argc, char** argv) {
             auto gpair = [&](int x, int y) {
                 return [=](const std::vector<double>& m) { return (m[ig0 + x * ng + y] + m[ig0 + y * ng + x]) / m[iZ]; };
             };
+            // projected magnetization (field=): ratios over the measurement points in the Z sector
+            auto mratio = [&](int i) { return [i, iZm](const std::vector<double>& m) { return m[i] / m[iZm]; }; };
             std::string flags;
-            {   // first vs second half of the bins: E differs by > 3 sigma -> not-thermalized
+            {   // first vs second half of the bins: E (and with field= Mn) differs by > 3 sigma -> not-thermalized
                 const size_t nb = B.size(), hh = nb / 2;
                 if (hh >= 4) {
                     std::vector<std::vector<double>> b1(B.begin(), B.begin() + hh), b2(B.begin() + hh, B.begin() + 2 * hh);
                     const auto e1 = jackknife(b1, ratio(ieZ)), e2 = jackknife(b2, ratio(ieZ));
                     const double se = std::hypot(e1.second, e2.second);
-                    if (se > 0 && std::abs(e1.first - e2.first) > 3 * se) addflag(flags, "not-thermalized");
+                    bool nt = se > 0 && std::abs(e1.first - e2.first) > 3 * se;
+                    if (pm) {
+                        const auto m1 = jackknife(b1, mratio(iMnZ)), m2 = jackknife(b2, mratio(iMnZ));
+                        const double sm = std::hypot(m1.second, m2.second);
+                        nt = nt || (sm > 0 && std::abs(m1.first - m2.first) > 3 * sm);
+                    }
+                    if (nt) addflag(flags, "not-thermalized");
                 }
             }
             if (init == "ordered") addflag(flags, "ordered-start");
@@ -556,6 +728,24 @@ int main(int argc, char** argv) {
                 const auto c1 = jackknife(B, [&](const std::vector<double>& m) { return 4.0 / 3.0 * (gs(m) - gc(m)); });
                 for (auto v : {Gs, Gc, cE, c1}) Th << "," << json_num(v.first) << "," << json_num(v.second);
             }
+            std::pair<double, double> Mn{NAN, NAN}, dMndT{NAN, NAN}, chin{NAN, NAN};
+            if (pm) {
+                // <M> = <Mbar>; dM/dT = beta^2 N (<Mbar e> - <Mbar><e>); dM/dh = beta mnorm (<Mbar^2> - <Mbar>^2)
+                Mn = jackknife(B, mratio(iMnZ));
+                dMndT = jackknife(B, [&](const std::vector<double>& m) {
+                    const double z = m[iZm];
+                    return beta * beta * N * (m[iMnEZ] / z - (m[iMnZ] / z) * (m[iEmZ] / z));
+                });
+                chin = jackknife(B, [&](const std::vector<double>& m) {
+                    const double z = m[iZm], mm = m[iMnZ] / z;
+                    return beta * spec.mnorm * (m[iMn2Z] / z - mm * mm);
+                });
+                for (auto v : {Mn, dMndT, chin}) Th << "," << json_num(v.first) << "," << json_num(v.second);
+                for (int g = 0; g < ng; ++g) {
+                    const auto sz = jackknife(B, mratio(iSzZ + g));
+                    Th << "," << json_num(sz.first) << "," << json_num(sz.second);
+                }
+            }
             Th << "," << flags << "\n";
             for (int o = 0; o < nobs; ++o) {
                 const Observable& x = obs[k][o];
@@ -567,6 +757,10 @@ int main(int argc, char** argv) {
             for (auto [nm, v] : {std::pair<const char*, std::pair<double, double>>{"E", E}, {"C", C}, {"X", X}})
                 S << k << "," << json_num(Ts[k]) << "," << nm << "," << json_num(v.first) << "," << json_num(v.second)
                   << ",jackknife32,," << obs[k][0].count() << "," << dirty << "\n";
+            if (pm)
+                for (auto [nm, v] : {std::pair<const char*, std::pair<double, double>>{"Mn", Mn}, {"dMndT", dMndT}, {"chin", chin}})
+                    S << k << "," << json_num(Ts[k]) << "," << nm << "," << json_num(v.first) << "," << json_num(v.second)
+                      << ",jackknife32,," << obs[k][0].count() << "," << dirty << "\n";
             auto rate = [](uint64_t x, uint64_t y) { return json_num(y ? double(x) / y : NAN); };
             Wc << k << "," << json_num(Ts[k]) << "," << json_num(eta_slot[k] * N / Ts[k]) << "," << json_num(PG.first) << ","
                << json_num(K.first);
@@ -581,7 +775,19 @@ int main(int argc, char** argv) {
             } else {
                 for (int m = 0; m < 7 + 9; ++m) Wc << ",";   // replicas move between slots under pt: per-slot rates not kept
             }
-            Wc << "," << json_num(el_slot[k] > 0 ? sw_slot[k] * double(steps) / el_slot[k] : NAN) << "\n";
+            Wc << "," << json_num(el_slot[k] > 0 ? sw_slot[k] * double(steps) / el_slot[k] : NAN);
+            if (lfr > 0) {
+                if (anneal) { const uint64_t* l = &slot_lstats[size_t(k) * 3]; Wc << "," << l[1] << "," << l[2] << "," << l[0]; }
+                else if (!pt) Wc << "," << W[k].lacc << "," << W[k].lblk << "," << W[k].latt;
+                else Wc << ",,,";
+            }
+            if (fmr > 0) {
+                const uint64_t* f = anneal ? &slot_fstats[size_t(k) * 6] : nullptr;
+                if (anneal) Wc << "," << f[1] << "," << f[0] << "," << f[3] << "," << f[2] << "," << f[4];
+                else if (!pt) { const Worm& w = W[k]; Wc << "," << w.facc[0] << "," << w.fatt[0] << "," << w.facc[1] << "," << w.fatt[1] << "," << w.fatt[2]; }
+                else Wc << ",,,,,";
+            }
+            Wc << "\n";
         }
         RunFolder::write_atomic(rf.dir / "summary.csv", S.str());
         RunFolder::write_atomic(rf.dir / "thermo.csv", Th.str());

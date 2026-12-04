@@ -107,6 +107,7 @@ public:
         return v;
     }
     template <class T> T get_val(const std::string& k) const { auto v = get_vec<T>(k); if (v.size() != 1) throw std::runtime_error("checkpoint: bad " + k); return v[0]; }
+    bool has(const std::string& k) const { return blob.count(k) > 0; }
 
     void put_rng(const std::string& k, const Rng& r) { put(k, r.s.data(), 4); }
     void get_rng(const std::string& k, Rng& r) const { auto v = get_vec<uint64_t>(k); for (int i = 0; i < 4; ++i) r.s[i] = v.at(i); }

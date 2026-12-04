@@ -23,6 +23,33 @@
 // ring flip of a random hexagon is inserted, removed or shifted as a whole cluster of three hops (comments in
 // worm.cpp). They need a uniform hop amplitude.
 //
+// World-line flips (`lineflip_rate` > 0): after each Z-sector step (and hexagon move), with probability lineflip_rate,
+// the whole world line of a random site is flipped (n -> 1 - n at every time; its field nodes swap raising and
+// lowering), accepted with min(1, exp(-dS)). Sites carrying a kink are skipped (counted as blocked). The proposal is
+// symmetric and the field nodes keep their weights, so detailed balance holds. Without them a site with no transverse
+// field and no hop partner (e.g. lam_i = 0 at J+- = 0) is reached by the worm only through a worm that wraps the whole
+// time circle; the flip is a direct move for it.
+//
+// Field-node moves (`fieldmove_rate` r > 0): after each Z-sector step (and hexagon move, line flip), floor(r) moves plus
+// one more with probability r - floor(r), each one of three with equal probability:
+//   pair insert: a random field site s (lam_s > 0; nfs of them), a uniform time tau0, a direction d; a length x by heat
+//     bath on the interval up to the next event of s in direction d (the whole circle if s has none; as create); two
+//     field nodes at tau0 and tau0 + d x flip the segment between them. A = min(1, lam_s^2 nfs beta Omega / (nF + 2)).
+//   pair remove: a random field node a and a direction d; if the next node b of its site in direction d is a field node,
+//     both go: A = min(1, nF / (lam_s^2 nfs beta Omega')), Omega' that of the insertion (s, t_a, d) that restores them.
+//   node shift: a random field node moves by heat bath between its two neighbouring events (as shift for the head).
+// The labelled moves (s, tau0, d, x) and (a, d) are inverse one to one, so detailed balance holds move by move. Without
+// them the number of field nodes changes only through create + park and unpark + close, whose rate falls with eta: with
+// many field nodes (large lam_i beta on a fraction of the sites) the worm alone relaxes them over 10^4+ sweeps.
+//
+// Projected magnetization (WormSpec::mw non-empty): at nmeas fixed steps of every sweep (equally spaced, the last one
+// at the end of the sweep), if the configuration is in the Z sector, the time averages
+//   Sbar_i = (1/beta) int_0^beta S^z_i(tau) dtau,  Mbar = sum_i mw_i Sbar_i / mnorm
+// are added up with Mbar^2, e = E/N and Mbar e, and the per-site Sbar of each group. With H containing -h sum_i mw_i
+// S^z_i: <M> = <Mbar>, dM/dh = beta mnorm (<Mbar^2> - <Mbar>^2) (Kubo; time averages make it exact for operators that
+// do not commute with H), dM/dT = beta^2 N (<Mbar e> - <Mbar><e>). Fixed step positions (independent of the state)
+// keep the Z-sector average unbiased; no random numbers are drawn.
+//
 // Estimators (Z sector, every step; per site): E = (S - n_kinks - n_field) / beta + E_c, C = beta^2 (<E^2> - <E>^2)
 // - <n_kinks + n_field>, <X> / N with X = sum_i (S+_i + S-_i): (1/N) sum over field nodes of 1 / (beta lam_site)
 // (per-site lam). G sector: the transverse Green's functions
@@ -63,6 +90,10 @@ struct WormSpec {
     std::vector<WormHex> hexes;                   // usable hexagons (pyrochlore, hexagons = true)
     int hex_rejected = 0;                         // hexagons whose tetrahedra or outside sites coincide (small clusters)
     std::vector<int8_t> ordered;                  // pyrochlore: the ordered ice state (S^z sign per site)
+    // projected magnetization Mbar = sum_i mw_i Sbar_i / mnorm and per-group Sbar (empty mw: not measured)
+    std::vector<double> mw;
+    double mnorm = 1.0;
+    int nmeas = 4;                                // measurement points per sweep (at most steps)
 };
 // groups = sublattices; for the pyrochlore also the hexagons (6-site cycles whose 6 tetrahedra and 6 + 12 sites are
 // distinct) when hexagons = true.
@@ -96,7 +127,13 @@ public:
 struct WormAcc {
     double nZ = 0, sE = 0, sE2 = 0, sK = 0, sX = 0, nG = 0;
     std::vector<double> cG;                       // ngroup^2: (group of the b+ end) * ngroup + group of the b end
-    void clear(int ng) { nZ = sE = sE2 = sK = sX = nG = 0; cG.assign(ng * ng, 0.0); }
+    // projected magnetization (WormSpec::mw): measurement points in Z, sums of Mbar, Mbar^2, e, Mbar e, per-group Sbar
+    double mZ = 0, mM = 0, mM2 = 0, mE = 0, mME = 0;
+    std::vector<double> mSz;
+    void clear(int ng) {
+        nZ = sE = sE2 = sK = sX = nG = 0; cG.assign(ng * ng, 0.0);
+        mZ = mM = mM2 = mE = mME = 0; mSz.assign(ng, 0.0);
+    }
 };
 
 class Worm {
@@ -110,6 +147,8 @@ public:
     double beta, eta = 1.0;
     double p_shift = 0.25, p_jump = 0.25, p_rem = 0.25, p_close = 0.15, p_park = 0.0, p_unpark = 0.0;
     double hex_rate = 0.0;
+    double lineflip_rate = 0.0;
+    double fieldmove_rate = 0.0;
 
     // configuration
     std::vector<Node> nd;
@@ -123,11 +162,15 @@ public:
     double xsum = 0.0;                            // sum over field nodes of 1 / lam_site
     // statistics: create close shift jump unjump swap unpark park; hexagon insert remove shift
     uint64_t att[8] = {0}, acc[8] = {0}, hatt[3] = {0}, hacc[3] = {0}, hblk[3] = {0};
+    uint64_t latt = 0, lacc = 0, lblk = 0;        // world-line flips: attempted, accepted, blocked by a kink
+    uint64_t fatt[3] = {0}, facc[3] = {0};        // field-node moves: pair insert, pair remove, node shift
 
     void init(const std::vector<uint8_t>& occ);   // Z sector, no events, occupation occ (1 = up)
     void set_beta(double b);                      // rescale every event time (order kept), recompute S
     void step(Rng& r);                            // one worm update
     void hex_move(Rng& r);                        // one hexagon move (Z sector only)
+    void line_flip(Rng& r);                       // one world-line flip of a random site (Z sector only)
+    void field_move(Rng& r);                      // one field-node move: pair insert, pair remove or shift (Z only)
     // steps worm updates, each followed (in Z, with probability hex_rate) by a hexagon move; accumulates if acc
     void run(Rng& r, int64_t steps, WormAcc* acc);
     // the raw per-sweep observables (WormTables::obs_names order) of one sweep of `steps` updates accumulated in A
@@ -140,6 +183,8 @@ public:
     double compute_S() const;
     // sum of S^z at tau = 0 and the overlap with the start state (q0, the freezing diagnostic)
     std::pair<double, double> tau0_stats() const;
+    // time average (1/beta) int_0^beta S^z_s(tau) dtau of every site (Z sector)
+    void sbar(std::vector<double>& out) const;
     void reset_stats();
     void set_probabilities();                     // move mix (with or without field nodes)
 
@@ -186,6 +231,14 @@ private:
     std::vector<double> hex_scales_;
     std::vector<std::pair<double, int>> la_a_, la_b_;
     void hex_setup();
+    std::vector<int> lf_site_ = std::vector<int>(1);
+    std::vector<double> sbar_;
+    std::vector<int> fsites_;                     // sites with lam > 0 (pair insertions)
+    void field_insert(Rng& r);
+    void field_remove(Rng& r);
+    void field_shift(Rng& r);
+    void flip_line(int s);
+    void measure_m(WormAcc* a);
     double log_pmix(double x) const;
     double draw_pmix(Rng& r) { return -hex_scales_[r.below(hex_scales_.size())] * std::log(r.uniform_pos()); }
     double overlap_int(const std::vector<std::pair<double, int>>& a, const std::vector<std::pair<double, int>>& b) const;

@@ -3,6 +3,7 @@
 #include "qmc/sse_xxz.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <deque>
@@ -381,6 +382,8 @@ std::string XxzTables::vertex_report() const {
 SseXxz::SseXxz(const XxzTables& t, double b) : T(&t), beta(b) {
     spin.assign(t.N, 0);
     ops.assign(64, 0);
+    bs_.reserve(t.bonds.size());
+    for (const auto& bd : t.bonds) bs_.push_back({bd.i, bd.j, bd.type});
     gsub.assign(t.nsub * t.nsub, 0.0);
     if (t.has_classes) gcls.assign(t.meas.nclass, 0.0);
 }
@@ -404,69 +407,78 @@ void SseXxz::presize() {
     n = 0;
 }
 
-namespace {
-struct XxzDiag {
-    const XxzTables& t;
-    std::vector<uint8_t>& spin;
+// sse_diagonal policy of SseXxz. vertex() builds the vertex list of the loop update in the same pass (operators in
+// string order, the state below each): leg states, bonds, the links between consecutive legs of each site, and the
+// same-link term of G_ii (sum over the links of site i of g (g + 1), g = the gaps the link covers, in link order;
+// close_links() adds the wrap link). Raw pointers: stores through uint8_t may alias anything, so members would be
+// reloaded after every spin or leg store.
+struct SseXxz::DiagPass {
+    const XxzVertexType* types;
+    const BondSites* bs;
+    uint8_t* spin;
+    int32_t* vb;
+    int64_t* vpos;
+    uint8_t* vleg;
+    int64_t* link;
+    int64_t* first;
+    int64_t* last;
+    double* same;
+    int64_t v = 0;                            // vertices so far
     bool offdiag(int32_t op) const { return (op - 1) & 1; }
-    void propagate(int32_t op) { const auto& b = t.bonds[(op - 1) >> 1]; spin[b.i] ^= 1; spin[b.j] ^= 1; }
-    bool accept(int32_t code, Rng& r) {
-        const auto& b = t.bonds[(code - 1) >> 1];
-        const auto& ty = t.types[b.type];
+    void propagate(int32_t op) { const BondSites& b = bs[(op - 1) >> 1]; spin[b.i] ^= 1; spin[b.j] ^= 1; }
+    bool accept(int32_t code, Rng& r) const {
+        const BondSites& b = bs[(code - 1) >> 1];
+        const XxzVertexType& ty = types[b.type];
         const int s = spin[b.i] | (spin[b.j] << 1);
         return r.uniform() * ty.Wmax < ty.W[s | (s << 2)];
     }
-};
-}  // namespace
-
-void SseXxz::build_vertices() {
-    const XxzTables& t = *T;
-    const int N = t.N;
-    vb_.resize(n);
-    vpos_.resize(n);
-    vleg_.resize(n);
-    link_.resize((size_t)n * 4);
-    first_.assign(N, -1);
-    last_.assign(N, -1);
-    std::vector<uint8_t> cur = spin;
-    int64_t v = 0;
-    for (int64_t p = 0; p < (int64_t)ops.size(); ++p) {
-        const int32_t op = ops[p];
-        if (!op) continue;
-        const int b = (op - 1) >> 1, od = (op - 1) & 1;
-        const int i = t.bonds[b].i, j = t.bonds[b].j;
-        int s = cur[i] | (cur[j] << 1);
-        if (od) { cur[i] ^= 1; cur[j] ^= 1; }
-        s |= (cur[i] << 2) | (cur[j] << 3);
-        vleg_[v] = (uint8_t)s;
-        vb_[v] = b;
-        vpos_[v] = p;
-        const int64_t base = v * 4;
-        for (int k = 0; k < 2; ++k) {
-            const int site = k ? j : i;
-            const int64_t lo = base + k, hi = base + 2 + k;
-            if (last_[site] >= 0) { link_[last_[site]] = lo; link_[lo] = last_[site]; }
-            else first_[site] = lo;
-            last_[site] = hi;
-        }
+    void vertex(int64_t p, int32_t op) {
+        const int b = (op - 1) >> 1;
+        const BondSites& bd = bs[b];
+        const int s = spin[bd.i] | (spin[bd.j] << 1);
+        vleg[v] = uint8_t(s | (((op - 1) & 1 ? s ^ 3 : s) << 2));   // off-diagonal: both spins flip
+        vb[v] = b;
+        vpos[v] = p;
+        attach(bd.i, 4 * v);
+        attach(bd.j, 4 * v + 1);
         ++v;
     }
-    for (int i = 0; i < N; ++i)
-        if (first_[i] >= 0) { link_[first_[i]] = last_[i]; link_[last_[i]] = first_[i]; }
-    // same-link term of G_ii: sum over the links of site i of g (g + 1)
-    same_.assign(N, 0.0);
+    void attach(int site, int64_t lo) {       // lower leg lo of vertex v on site
+        const int64_t p = last[site];
+        if (p >= 0) {
+            link[p] = lo;
+            link[lo] = p;
+            const double g = double(v - (p >> 2));
+            same[site] += g * (g + 1);
+        } else {
+            first[site] = lo;
+        }
+        last[site] = lo + 2;
+    }
+};
+
+// Periodic links (last leg of each site -> its first) and their term of same_; sites without operators get the
+// whole circle of n + 1 gaps.
+void SseXxz::close_links() {
+    const int N = T->N;
     for (int i = 0; i < N; ++i) {
         if (first_[i] < 0) { same_[i] = double(n + 1) * double(n + 2); continue; }
-        int64_t leg = first_[i];
-        double s = 0;
-        do {
-            const int64_t a = leg >> 2, up = leg + 2, nxt = link_[up], b = nxt >> 2;
-            const double g = b > a ? double(b - a) : double(n - a + b + 1);
-            s += g * (g + 1);
-            leg = nxt;
-        } while (leg != first_[i]);
-        same_[i] = s;
+        link_[first_[i]] = last_[i];
+        link_[last_[i]] = first_[i];
+        const double g = double(n - (last_[i] >> 2) + (first_[i] >> 2) + 1);
+        same_[i] += g * (g + 1);
     }
+}
+
+int64_t LoopAdapt::update(int64_t nloops, uint64_t steps, int64_t started, int64_t n) {
+    if (started <= 0 || n <= 0 || steps == 0) return nloops;
+    ++sweeps;
+    const double keep = sweeps > 2 ? 1.0 - 2.0 / double(sweeps) : 0.0;
+    visits = keep * visits + double(steps);
+    opsum = keep * opsum + double(started) * double(n);
+    const double want = 2.0 * opsum / visits;                  // nloops * (visits / loop) = 2n
+    const double up = 2.0 * double(std::max<int64_t>(nloops, 1)) + 1.0;
+    return std::max<int64_t>(1, (int64_t)std::llround(std::min(want, up)));
 }
 
 void SseXxz::loop_update(Rng& r) {
@@ -475,14 +487,25 @@ void SseXxz::loop_update(Rng& r) {
     const int64_t nleg = 4 * n, m = n + 1;
     graw_sub_.assign(S * S, 0.0);
     if (t.has_classes) graw_cls_.assign(t.meas.nclass, 0.0);
+    last_steps = 0;
     if (n == 0) return;
-    vsave_ = vleg_;
+    vsave_.assign(vleg_.begin(), vleg_.begin() + n);
     const uint64_t cap = uint64_t(loop_cap * double(nleg + 100));
     uint64_t steps = 0, bnc = 0;
-    auto leg_site = [&](int64_t L) { const auto& b = t.bonds[vb_[L >> 2]]; return (L & 1) ? b.j : b.i; };
+    // raw pointers: the uint8_t leg stores may alias anything, so members would be reloaded after each of them
+    uint8_t* const vleg = vleg_.data();
+    const int32_t* const vb = vb_.data();
+    const int64_t* const link = link_.data();
+    const BondSites* const bs = bs_.data();
+    const XxzVertexType* const types = t.types.data();
+    const int* const gauge = t.gauge.data();
+    const int* const group = t.meas.group.data();
+    double* const g_sub = graw_sub_.data();
+    double* const g_cls = t.has_classes ? graw_cls_.data() : nullptr;
+    auto leg_site = [&](int64_t L) { const BondSites& b = bs[vb[L >> 2]]; return (L & 1) ? b.j : b.i; };
     // gap interval [s, s + g) (cyclic, m = n + 1 gaps) of the link that contains leg L
     auto link_gaps = [&](int64_t L, int64_t& s, int64_t& g) {
-        const int64_t v = L >> 2, o = link_[L] >> 2;
+        const int64_t v = L >> 2, o = link[L] >> 2;
         const int64_t a = (L & 3) < 2 ? o : v, b = (L & 3) < 2 ? v : o;
         s = a + 1;
         g = b > a ? b - a : n - a + b + 1;
@@ -491,6 +514,7 @@ void SseXxz::loop_update(Rng& r) {
     bool aborted = false;
     int64_t done = 0;
     for (int64_t L = 0; L < nloops && !aborted; ++L) {
+        const uint64_t s0 = steps;
         const int64_t e0 = (int64_t)r.below((uint64_t)nleg);
         const int st = leg_site(e0), gt = t.gauge[st], subt = t.meas.group[st];
         int64_t ts, tg;
@@ -500,18 +524,19 @@ void SseXxz::loop_update(Rng& r) {
         while (true) {
             const int64_t v = j >> 2;
             const int l = int(j & 3);
-            const auto& ty = t.types[t.bonds[vb_[v]].type];
-            const int s = vleg_[v];
+            const XxzVertexType& ty = types[bs[vb[v]].type];
+            const int s = vleg[v];
             const double u = r.uniform();
             const auto& Pc = ty.Pc[s][l];
-            int x = 0;
-            while (x < 3 && u >= Pc[x]) ++x;
-            vleg_[v] = uint8_t(s ^ (1 << l) ^ (1 << x));
+            // exit = the first x with u < Pc[x], without branches: Pc is nondecreasing below the last allowed exit and
+            // 1.0 > u from there on (tables above), so {x < 3: u >= Pc[x]} is a prefix and its size is that exit
+            const int x = int(u >= Pc[0]) + int(u >= Pc[1]) + int(u >= Pc[2]);
+            vleg[v] = uint8_t(s ^ (1 << l) ^ (1 << x));
             ++steps;
             if (x == l) ++bnc;
             const int64_t k = (v << 2) | x;
             if (k == e0) break;
-            j = link_[k];
+            j = link[k];
             if (j == e0) break;
             // open state: tail on the link of e0, head on the link of j
             const int sh = leg_site(j);
@@ -519,28 +544,34 @@ void SseXxz::loop_update(Rng& r) {
             link_gaps(j, hs, hg);
             double w = double(tg) * double(hg);
             if (sh != st) w += double(ov(ts, ts + tg, hs, hs + hg) + ov(ts, ts + tg, hs + m, hs + m + hg) + ov(ts + m, ts + m + tg, hs, hs + hg));
-            w *= gt * t.gauge[sh];
-            graw_sub_[subt * S + t.meas.group[sh]] += w;
-            if (cls_row) graw_cls_[cls_row[sh]] += w;
+            w *= gt * gauge[sh];
+            g_sub[subt * S + group[sh]] += w;
+            if (cls_row) g_cls[cls_row[sh]] += w;
             if (steps > cap) { aborted = true; break; }
         }
         ++done;
+        const uint64_t len = steps - s0;                    // >= 1
+        const int lb = std::bit_width(len) - 1;
+        ++diag.count[lb];
+        diag.vis[lb] += len;
+        diag.max_loop = std::max(diag.max_loop, len);
     }
+    last_steps = steps;
+    ++diag.phases;
+    diag.visits += steps;
+    diag.max_phase = std::max(diag.max_phase, steps);
     loop_steps += steps;
     bounces += bnc;
     loops += done;
+    const int64_t started = done;         // loops started, the aborted one included
     if (aborted) {                        // undo the whole loop phase of this sweep; no G sample from it
-        vleg_ = vsave_;
+        std::copy(vsave_.begin(), vsave_.end(), vleg_.begin());
         ++aborts;
         std::fill(graw_sub_.begin(), graw_sub_.end(), 0.0);
         std::fill(graw_cls_.begin(), graw_cls_.end(), 0.0);
         done = 0;
     }
-    if (adapt && steps > 0 && !aborted) {
-        const double target = 2.0 * double(n);
-        const double want = double(nloops) * target / double(steps);
-        nloops = std::max<int64_t>(1, (nloops + (int64_t)std::llround(want)) / 2);
-    }
+    if (adapt) nloops = adapt_state.update(nloops, steps, started, n);
     // normalise to the per-loop estimator
     const double f = done > 0 ? 2.0 * double(n) * beta / (double(n + 1) * double(n + 2)) / double(done) : 0.0;
     for (auto& x : graw_sub_) x *= f;
@@ -558,12 +589,39 @@ void SseXxz::write_back(Rng& r) {
 
 void SseXxz::sweep(Rng& r, bool allow_grow) {
     const XxzTables& t = *T;
-    XxzDiag pol{t, spin};
+    using clock = std::chrono::steady_clock;
+    clock::time_point t0 = timing ? clock::now() : clock::time_point{};
+    auto lap = [&](double& acc) {
+        if (!timing) return;
+        const clock::time_point t1 = clock::now();
+        acc += std::chrono::duration<double>(t1 - t0).count();
+        t0 = t1;
+    };
+    // diagonal update and, in the same pass, the vertex list (vertex() of DiagPass)
+    const size_t M = ops.size();
+    if (vb_.size() < M) { vb_.resize(M); vpos_.resize(M); vleg_.resize(M); link_.resize(4 * M); }
+    first_.assign(t.N, -1);
+    last_.assign(t.N, -1);
+    same_.assign(t.N, 0.0);
+    DiagPass pol{t.types.data(), bs_.data(), spin.data(), vb_.data(), vpos_.data(), vleg_.data(), link_.data(),
+                 first_.data(), last_.data(), same_.data()};
     sse_diagonal(ops, n, beta * t.Lambda, t.alias, t.alias_code, r, pol);
+    if (pol.v != n) throw std::logic_error("SseXxz: vertex list does not match the operator string");
+    lap(times.diag);
+    // a longer cutoff re-places the operators but keeps their order: the vertex list stays valid, only their slots move
     if (allow_grow)
-        if (const int64_t len = sse_cutoff_target((int64_t)ops.size(), n)) { sse_grow(ops, n, len, r); ++grow_events; }
-    build_vertices();
+        if (const int64_t len = sse_cutoff_target((int64_t)ops.size(), n)) {
+            sse_grow(ops, n, len, r);
+            ++grow_events;
+            int64_t v = 0;
+            for (int64_t p = 0; p < len; ++p) if (ops[p]) vpos_[v++] = p;
+        }
+    lap(times.grow);
+    close_links();
+    lap(times.link);
+    lap(times.same);
     loop_update(r);
+    lap(times.loop);
     // Green's function sample of this sweep: loop part + same-link part, (1/N) per sublattice pair, per class size
     const int S = t.nsub, N = t.N;
     const double fs = beta / (double(n + 1) * double(n + 2));
@@ -578,6 +636,7 @@ void SseXxz::sweep(Rng& r, bool allow_grow) {
         for (int c = 0; c < t.meas.nclass; ++c) gcls[c] = gc[c] / t.class_size[c];
     }
     write_back(r);
+    lap(times.back);
     ++sweeps;
 }
 

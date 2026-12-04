@@ -1,13 +1,18 @@
 // C++ unit tests. Minimal harness: each CHECK prints on failure; exit code = number of failures.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <set>
+#include <string>
+#include <vector>
 
 #include "qmc/io.hpp"
 #include "qmc/jackknife.hpp"
 #include "qmc/lattice.hpp"
 #include "qmc/model.hpp"
+#include "qmc/sse_core.hpp"
+#include "qmc/sse_xxz.hpp"
 
 using namespace qmc;
 static int fails = 0, checks = 0;
@@ -199,8 +204,282 @@ static void test_jackknife() {
     }
 }
 
+// Loops per sweep in thermalization (qmc/sse_xxz.hpp LoopAdapt) on synthetic loop lengths with a heavy tail: one loop
+// in 500 is a giant of 60 n visits, the others n / 100, so the mean loop is 0.12998 n and 2n visits per sweep need
+// 15.4 loops. The rule of earlier builds (nloops halfway to this sweep's own visits -> 2n) is kept here as the
+// reference that fails: it follows the typical sweep (no giant), and its mean visits per sweep run ~9 times the target.
+static void test_loop_adapt() {
+    const int64_t n = 100000;
+    const double target = 2.0 * double(n);
+    auto phase = [&](Rng& r, int64_t K) {
+        uint64_t v = 0;
+        for (int64_t i = 0; i < K; ++i) v += r.below(500) == 0 ? uint64_t(60 * n) : uint64_t(n / 100);
+        return v;
+    };
+    const int therm = 20000, tail = 10000;
+    for (int rule = 0; rule < 2; ++rule) {                  // 0: LoopAdapt, 1: the earlier rule
+        Rng r(5, 0);
+        LoopAdapt la;
+        int64_t K = 1;
+        double sum = 0;
+        for (int s = 0; s < therm; ++s) {
+            const uint64_t v = phase(r, K);
+            if (s >= therm - tail) sum += double(v);
+            if (rule == 0) K = la.update(K, v, K, n);
+            else K = std::max<int64_t>(1, (K + (int64_t)std::llround(double(K) * target / double(v))) / 2);
+        }
+        const double cost = sum / tail / target;            // mean visits per sweep / 2n, last 10000 sweeps
+        std::printf("loop adaptation, heavy-tailed loops: %s rule: mean visits per sweep = %.2f x 2n, final nloops %lld\n",
+                    rule ? "earlier" : "LoopAdapt", cost, (long long)K);
+        if (rule == 0) { CHECK(cost > 0.6 && cost < 1.6); CHECK(K >= 11 && K <= 21); }
+        else CHECK(cost > 3.0);
+    }
+    // constant loop length n / 10: exactly 20 loops, reached with at most 2 K + 1 per sweep (1, 3, 7, 15, 20)
+    {
+        LoopAdapt la;
+        int64_t K = 1;
+        std::vector<int64_t> path;
+        for (int s = 0; s < 100; ++s) { K = la.update(K, uint64_t(K) * uint64_t(n / 10), K, n); path.push_back(K); }
+        CHECK(path[0] == 3 && path[1] == 7 && path[2] == 15 && path[3] == 20 && K == 20);
+    }
+    // a loop phase stopped by the hang guard (1e4 (4n + 100) visits after 37 loops) lowers nloops at once
+    {
+        LoopAdapt la;
+        int64_t K = 100;
+        for (int s = 0; s < 3000; ++s) K = la.update(K, uint64_t(K) * uint64_t(n / 50), K, n);
+        CHECK(K == 100);
+        K = la.update(K, uint64_t(1e4 * double(4 * n + 100)), 37, n);
+        CHECK(K >= 1 && K <= 10);
+    }
+    // nothing to adapt from: no loops or an empty string leave nloops alone
+    {
+        LoopAdapt la;
+        CHECK(la.update(9, 0, 0, n) == 9 && la.update(9, 100, 3, 0) == 9 && la.sweeps == 0);
+    }
+}
+
+// Reference sweep of the directed-loop SSE: the earlier SseXxz::sweep, before the vertex list was
+// built inside the diagonal pass. Kept in its old structure: diagonal pass (sse_diagonal without the
+// vertex() hook), a second pass over the string for the vertex list, a walk over every site's links for the same-link
+// term of G, the loops (exit chosen by a scan), and the write-back through the operator slots. The fast sweep must
+// give the same configuration, G sample and RNG stream bit for bit (fixed-seed output unchanged).
+struct RefXxz {
+    const XxzTables& t;
+    double beta;
+    std::vector<uint8_t> spin;
+    std::vector<int32_t> ops;
+    int64_t n = 0, nloops = 1;
+    bool adapt = true;
+    double loop_cap = 1e4;
+    LoopAdapt adapt_state;
+    uint64_t aborts = 0;
+    std::vector<double> gsub, gcls;
+    std::vector<int32_t> vb;
+    std::vector<int64_t> vpos, link, first, last;
+    std::vector<uint8_t> vleg, vsave;
+    std::vector<double> same, graw_sub, graw_cls;
+
+    static bool is_diag(int s) { return ((s >> 2) & 3) == (s & 3); }
+    struct Diag {
+        const XxzTables& t;
+        std::vector<uint8_t>& spin;
+        bool offdiag(int32_t op) const { return (op - 1) & 1; }
+        void propagate(int32_t op) { const auto& b = t.bonds[(op - 1) >> 1]; spin[b.i] ^= 1; spin[b.j] ^= 1; }
+        bool accept(int32_t code, Rng& r) {
+            const auto& b = t.bonds[(code - 1) >> 1];
+            const auto& ty = t.types[b.type];
+            const int s = spin[b.i] | (spin[b.j] << 1);
+            return r.uniform() * ty.Wmax < ty.W[s | (s << 2)];
+        }
+    };
+    void build() {
+        const int N = t.N;
+        vb.resize(n); vpos.resize(n); vleg.resize(n); link.resize((size_t)n * 4);
+        first.assign(N, -1); last.assign(N, -1);
+        std::vector<uint8_t> cur = spin;
+        int64_t v = 0;
+        for (int64_t p = 0; p < (int64_t)ops.size(); ++p) {
+            const int32_t op = ops[p];
+            if (!op) continue;
+            const int b = (op - 1) >> 1, od = (op - 1) & 1;
+            const int i = t.bonds[b].i, j = t.bonds[b].j;
+            int s = cur[i] | (cur[j] << 1);
+            if (od) { cur[i] ^= 1; cur[j] ^= 1; }
+            s |= (cur[i] << 2) | (cur[j] << 3);
+            vleg[v] = (uint8_t)s; vb[v] = b; vpos[v] = p;
+            for (int k = 0; k < 2; ++k) {
+                const int site = k ? j : i;
+                const int64_t lo = v * 4 + k, hi = v * 4 + 2 + k;
+                if (last[site] >= 0) { link[last[site]] = lo; link[lo] = last[site]; }
+                else first[site] = lo;
+                last[site] = hi;
+            }
+            ++v;
+        }
+        for (int i = 0; i < N; ++i)
+            if (first[i] >= 0) { link[first[i]] = last[i]; link[last[i]] = first[i]; }
+        same.assign(N, 0.0);
+        for (int i = 0; i < N; ++i) {
+            if (first[i] < 0) { same[i] = double(n + 1) * double(n + 2); continue; }
+            int64_t leg = first[i];
+            double sm = 0;
+            do {
+                const int64_t a = leg >> 2, nxt = link[leg + 2], b = nxt >> 2;
+                const double g = b > a ? double(b - a) : double(n - a + b + 1);
+                sm += g * (g + 1);
+                leg = nxt;
+            } while (leg != first[i]);
+            same[i] = sm;
+        }
+    }
+    void loops(Rng& r) {
+        const int N = t.N, S = t.nsub;
+        const int64_t nleg = 4 * n, m = n + 1;
+        graw_sub.assign(S * S, 0.0);
+        if (t.has_classes) graw_cls.assign(t.meas.nclass, 0.0);
+        if (n == 0) return;
+        vsave = vleg;
+        const uint64_t cap = uint64_t(loop_cap * double(nleg + 100));
+        uint64_t steps = 0;
+        auto leg_site = [&](int64_t L) { const auto& b = t.bonds[vb[L >> 2]]; return (L & 1) ? b.j : b.i; };
+        auto link_gaps = [&](int64_t L, int64_t& s, int64_t& g) {
+            const int64_t v = L >> 2, o = link[L] >> 2;
+            const int64_t a = (L & 3) < 2 ? o : v, b = (L & 3) < 2 ? v : o;
+            s = a + 1;
+            g = b > a ? b - a : n - a + b + 1;
+        };
+        auto ov = [](int64_t a0, int64_t a1, int64_t b0, int64_t b1) { return std::max<int64_t>(0, std::min(a1, b1) - std::max(a0, b0)); };
+        bool aborted = false;
+        int64_t done = 0;
+        for (int64_t L = 0; L < nloops && !aborted; ++L) {
+            const int64_t e0 = (int64_t)r.below((uint64_t)nleg);
+            const int st = leg_site(e0), gt = t.gauge[st], subt = t.meas.group[st];
+            int64_t ts, tg;
+            link_gaps(e0, ts, tg);
+            const int32_t* cls_row = t.has_classes ? &t.meas.pair_class[(size_t)st * N] : nullptr;
+            int64_t j = e0;
+            while (true) {
+                const int64_t v = j >> 2;
+                const int l = int(j & 3);
+                const auto& ty = t.types[t.bonds[vb[v]].type];
+                const int s = vleg[v];
+                const double u = r.uniform();
+                const auto& Pc = ty.Pc[s][l];
+                int x = 0;
+                while (x < 3 && u >= Pc[x]) ++x;
+                vleg[v] = uint8_t(s ^ (1 << l) ^ (1 << x));
+                ++steps;
+                const int64_t k = (v << 2) | x;
+                if (k == e0) break;
+                j = link[k];
+                if (j == e0) break;
+                const int sh = leg_site(j);
+                int64_t hs, hg;
+                link_gaps(j, hs, hg);
+                double w = double(tg) * double(hg);
+                if (sh != st) w += double(ov(ts, ts + tg, hs, hs + hg) + ov(ts, ts + tg, hs + m, hs + m + hg) + ov(ts + m, ts + m + tg, hs, hs + hg));
+                w *= gt * t.gauge[sh];
+                graw_sub[subt * S + t.meas.group[sh]] += w;
+                if (cls_row) graw_cls[cls_row[sh]] += w;
+                if (steps > cap) { aborted = true; break; }
+            }
+            ++done;
+        }
+        const int64_t started = done;
+        if (aborted) {
+            vleg = vsave;
+            ++aborts;
+            std::fill(graw_sub.begin(), graw_sub.end(), 0.0);
+            std::fill(graw_cls.begin(), graw_cls.end(), 0.0);
+            done = 0;
+        }
+        if (adapt) nloops = adapt_state.update(nloops, steps, started, n);
+        const double f = done > 0 ? 2.0 * double(n) * beta / (double(n + 1) * double(n + 2)) / double(done) : 0.0;
+        for (auto& x : graw_sub) x *= f;
+        for (auto& x : graw_cls) x *= f;
+    }
+    void sweep(Rng& r) {
+        Diag pol{t, spin};
+        sse_diagonal(ops, n, beta * t.Lambda, t.alias, t.alias_code, r, pol);
+        if (const int64_t len = sse_cutoff_target((int64_t)ops.size(), n)) sse_grow(ops, n, len, r);
+        build();
+        loops(r);
+        const int S = t.nsub, N = t.N;
+        const double fs = beta / (double(n + 1) * double(n + 2));
+        std::vector<double> gs = graw_sub;
+        gs.resize(S * S, 0.0);
+        for (int i = 0; i < N; ++i) gs[t.meas.group[i] * (S + 1)] += fs * same[i];
+        gsub.assign(S * S, 0.0);
+        for (int k = 0; k < S * S; ++k) gsub[k] = gs[k] / N;
+        if (t.has_classes) {
+            std::vector<double> gc = graw_cls;
+            gc.resize(t.meas.nclass, 0.0);
+            for (int i = 0; i < N; ++i) gc[t.meas.pair_class[(size_t)i * N + i]] += fs * same[i];
+            gcls.assign(t.meas.nclass, 0.0);
+            for (int c = 0; c < t.meas.nclass; ++c) gcls[c] = gc[c] / t.class_size[c];
+        }
+        for (int64_t v = 0; v < n; ++v) ops[vpos[v]] = 1 + 2 * vb[v] + (is_diag(vleg[v]) ? 0 : 1);
+        for (int i = 0; i < N; ++i) {
+            if (first[i] < 0) { spin[i] = (uint8_t)r.below(2); continue; }
+            spin[i] = (vleg[first[i] >> 2] >> (first[i] & 3)) & 1;
+        }
+    }
+};
+
+// SseXxz::sweep = the reference sweep, bit for bit, every sweep: a 16-site pyrochlore in a field (sublattice and
+// class-resolved G), a hot chain in a field (sites without operators: empty-site G term and fresh random spins), a
+// square lattice from a 16-slot string (cutoff growth in the first sweeps; staggering and windings), and forced hang
+// guard aborts (loop phase undone). Thermalization (loop-number adaptation) then frozen nloops, as qmc-sse runs.
+static void test_sse_xxz_reference() {
+    struct Case { const char* name; std::string cluster; int kind; double a, b, beta; int64_t cutoff; double cap; int sweeps; };
+    const Case cases[] = {
+        {"pyrochlore16 field", "pyrochlore:L=1", 0, 0.06, 0.05, 8.0, 64, 1e4, 400},
+        {"chain12 hot", "chain:L=12", 1, 1.0, 0.3, 0.15, 64, 1e4, 400},
+        {"square4 cutoff growth", "square:L=4", 1, 1.0, 0.0, 3.0, 16, 1e4, 300},
+        {"pyrochlore16 aborts", "pyrochlore:L=1", 0, 0.08, 0.0, 20.0, 64, 0.02, 300},
+    };
+    for (const Case& cs : cases) {
+        const Cluster c = Cluster::named(cs.cluster);
+        Model m = cs.kind == 0 ? pyrochlore_xxz(c, 1.0, cs.a, cs.b, 0.0) : xxz(c, 1, 1.0, cs.a, cs.b);
+        if (!m.is_sign_free()) CHECK(find_gauge(m));
+        const std::vector<Vec3> disp = cs.kind == 0 ? pyrochlore_bond_displacements(c) : bond_displacements(c, 1);
+        const XxzTables tab(m, xxz_measure(c, disp, 1024), -1.0);
+        SseXxz a(tab, cs.beta);
+        Rng ra(77, 3);
+        a.randomize(ra, cs.cutoff);
+        a.loop_cap = cs.cap;
+        a.timing = cs.kind == 1;                  // the phase timers must not change anything
+        RefXxz b{tab, cs.beta};
+        b.spin = a.spin;
+        b.ops = a.ops;
+        b.loop_cap = cs.cap;
+        Rng rb = ra;
+        int bad = -1;
+        uint64_t empty_sites = 0;
+        for (int s = 0; s < cs.sweeps && bad < 0; ++s) {
+            if (s == cs.sweeps / 2) a.adapt = b.adapt = false;
+            a.sweep(ra, true);
+            b.sweep(rb);
+            for (int i = 0; i < tab.N; ++i) empty_sites += b.first[i] < 0;
+            const bool same = a.spin == b.spin && a.ops == b.ops && a.n == b.n && a.nloops == b.nloops &&
+                              a.aborts == b.aborts && a.gsub == b.gsub && a.gcls == b.gcls && ra.s == rb.s;
+            if (!same) bad = s;
+        }
+        std::printf("sse-xxz sweep vs reference, %s: %s (n %lld, cutoff %zu, nloops %lld, grows %llu, aborts %llu, empty-site visits %llu)\n",
+                    cs.name, bad < 0 ? "identical" : ("differs at sweep " + std::to_string(bad)).c_str(), (long long)a.n,
+                    a.ops.size(), (long long)a.nloops, (unsigned long long)a.grow_events, (unsigned long long)a.aborts,
+                    (unsigned long long)empty_sites);
+        CHECK(bad < 0);
+        CHECK(a.check().empty());
+        if (cs.cutoff == 16) CHECK(a.grow_events > 0);
+        if (cs.cap < 1) CHECK(a.aborts > 0);
+        if (cs.kind == 1 && cs.beta < 1) CHECK(empty_sites > 0);
+    }
+}
+
 int main() {
-    test_rng(); test_lattice(); test_model(); test_ice(); test_observable(); test_jackknife();
+    test_rng(); test_lattice(); test_model(); test_ice(); test_observable(); test_jackknife(); test_loop_adapt();
+    test_sse_xxz_reference();
     std::printf("%d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

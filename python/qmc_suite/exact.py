@@ -9,6 +9,11 @@
   state at S^z = L/2 - M, for the finite-size gap).
 - `xx_chain(L, Ts, J)`: E(T), C(T) of the periodic XX chain J sum (S^x S^x + S^y S^y) by Jordan-Wigner, with the
   boundary condition set by the fermion parity (antiperiodic for even, periodic for odd fermion number).
+- `projected(model, Ts, mw, mnorm, groups)`: dense ED (n <= ~12) of a projected magnetization M = sum_i mw_i S^z_i /
+  mnorm in any model (zz, hz, hop, hx): <M>, dM/dT, the Kubo susceptibility dM/dh for a field term -h sum_i mw_i S^z_i
+  (exact when M does not commute with H), <S^z> per site of each group, E and C. The worm's Mn, dMndT, chin, Sz<g>.
+- `trace_projected(model, Ts, mw, mnorm, groups, krylov, ...)`: the same diagonal quantities (not dM/dh) by the
+  complete-basis Lanczos trace, for up to ~18 sites without any symmetry (e.g. random transverse fields).
 """
 import numpy as np
 from scipy.optimize import fsolve
@@ -190,3 +195,118 @@ def xx_chain(L, Ts, J=1.0):
         E_out.append(E / L)
         C_out.append(b * b * (Z2 / Z - (Z1 / Z) ** 2) / L)
     return np.array(E_out), np.array(C_out)
+
+
+def _sz_table(n):
+    x = np.arange(1 << n)
+    return np.array([((x >> i) & 1) - 0.5 for i in range(n)])          # (n, 2^n), bit i = 1 is up
+
+
+def projected(model, Ts, mw, mnorm=1.0, groups=None):
+    """Dense ED of the projected magnetization M = sum_i mw_i S^z_i / mnorm (n <= ~12 sites).
+    Returns arrays over Ts: E, C (per site), Mn = <M>, dMndT = d<M>/dT, chin = d<M>/dh for H(h) = H - h sum_i mw_i S^z_i
+    (Kubo: (1/Z) sum_mn |A_mn|^2 K_mn - beta <A>^2 with A = sum_i mw_i S^z_i, then / mnorm), and Sz<g> = <S^z> averaged
+    over the sites of group g (groups: per-site integers, default one group 0)."""
+    n = model.n
+    H = ed.sparse_h(model, ed.basis(n)).toarray()
+    E, V = np.linalg.eigh(H)
+    Es = E - E[0]
+    sz = _sz_table(n)
+    A = V.T @ ((np.asarray(mw, float) @ sz)[:, None] * V)
+    Ad = np.diag(A).copy()
+    V2 = V ** 2
+    groups = np.zeros(n, int) if groups is None else np.asarray(groups)
+    G = int(groups.max()) + 1
+    szg = np.stack([sz[groups == g].mean(0) for g in range(G)])          # (G, 2^n)
+    out = {k: [] for k in ["E", "C", "Mn", "dMndT", "chin"] + [f"Sz{g}" for g in range(G)]}
+    for T in Ts:
+        b = 1.0 / T
+        w = np.exp(-b * Es)
+        Z = w.sum()
+        e1, e2 = (w @ E) / Z, (w @ E ** 2) / Z
+        m1 = (w @ Ad) / Z
+        out["E"].append(e1 / n)
+        out["C"].append(b * b * (e2 - e1 * e1) / n)
+        out["Mn"].append(m1 / mnorm)
+        out["dMndT"].append(b * b * ((w @ (Ad * E)) / Z - m1 * e1) / mnorm)
+        out["chin"].append((np.sum(A * A * _kernel(Es, b)) / Z - b * m1 * m1) / mnorm)
+        p = V2 @ w / Z
+        for g in range(G):
+            out[f"Sz{g}"].append(p @ szg[g])
+    return {k: np.array(v) for k, v in out.items()}
+
+
+_TR = {}
+
+
+def _trace_part(args):
+    """Lanczos from each basis state of one block (all columns at once): partial sums of Z, <H>, <H^2>, <D>, <D H>."""
+    from scipy.linalg import eigh_tridiagonal
+    lo, hi = args
+    H, m, betas, e0, diag = _TR["H"], _TR["m"], _TR["betas"], _TR["e0"], _TR["diag"]
+    D = H.shape[0]
+    B = hi - lo
+    v = np.zeros((D, B))
+    v[np.arange(lo, hi), np.arange(B)] = 1.0
+    vp = np.zeros_like(v)
+    bp = np.zeros(B)
+    a = np.zeros((m, B))
+    b = np.zeros((m, B))
+    for j in range(m):
+        w = H @ v
+        a[j] = np.einsum("ij,ij->j", v, w)
+        w -= a[j] * v + bp * vp
+        bj = np.linalg.norm(w, axis=0)
+        b[j] = bj
+        ok = bj > 1e-12 * max(1.0, abs(e0))
+        w[:, ok] /= bj[ok]
+        w[:, ~ok] = 0.0
+        vp, v, bp = v, w, np.where(ok, bj, 0.0)
+    nT = len(betas)
+    z, e1, e2 = np.zeros((nT, B)), np.zeros((nT, B)), np.zeros((nT, B))
+    for c in range(B):
+        k = m
+        stop = np.nonzero(b[: m - 1, c] == 0)[0]
+        if len(stop):
+            k = stop[0] + 1                                  # invariant subspace reached
+        th, U = eigh_tridiagonal(a[:k, c], b[: k - 1, c])
+        x = np.exp(-np.outer(betas, th - e0)) * U[0] ** 2   # (nT, k)
+        z[:, c] = x.sum(1)
+        e1[:, c] = x @ th
+        e2[:, c] = x @ th ** 2
+    d = diag[lo:hi]
+    return z.sum(1), e1.sum(1), e2.sum(1), z @ d, e1 @ d
+
+
+def trace_projected(model, Ts, mw, mnorm=1.0, groups=None, krylov=160, block=256, workers=1):
+    """Complete-basis trace (Tr f(H) = sum over all 2^n basis states |a> of <a|f(H)|a>, each from an m-step Lanczos
+    quadrature started at |a>; no sampling, exact once converged in m, which the caller checks with two m) of any
+    zz/hz/hop/hx model. Returns E, C (per site), Mn, dMndT, Sz<g> as `projected` (not chin), and e0, krylov."""
+    import multiprocessing as mp
+
+    import scipy.sparse.linalg as sla
+    n = model.n
+    H = ed.sparse_h(model, ed.basis(n))
+    e0 = float(sla.eigsh(H, k=1, which="SA", tol=1e-12)[0][0]) if n > 6 else float(np.linalg.eigvalsh(H.toarray())[0])
+    sz = _sz_table(n)
+    groups = np.zeros(n, int) if groups is None else np.asarray(groups)
+    G = int(groups.max()) + 1
+    cols = [np.asarray(mw, float) @ sz / mnorm] + [sz[groups == g].mean(0) for g in range(G)]
+    Ts = np.asarray(Ts, float)
+    _TR.update(H=H, m=int(min(krylov, 1 << n)), betas=1.0 / Ts, e0=e0, diag=np.stack(cols, 1))
+    jobs = [(lo, min(lo + block, 1 << n)) for lo in range(0, 1 << n, block)]
+    if workers > 1:
+        with mp.get_context("fork").Pool(workers) as p:
+            parts = p.map(_trace_part, jobs)
+    else:
+        parts = [_trace_part(j) for j in jobs]
+    Z = sum(p[0] for p in parts)
+    E1 = sum(p[1] for p in parts) / Z
+    E2 = sum(p[2] for p in parts) / Z
+    O = sum(p[3] for p in parts) / Z[:, None]
+    OH = sum(p[4] for p in parts) / Z[:, None]
+    out = {"T": Ts, "E": E1 / n, "C": (E2 - E1 ** 2) / Ts ** 2 / n, "Mn": O[:, 0], "dMndT": (OH[:, 0] - O[:, 0] * E1) / Ts ** 2,
+           "e0": e0, "krylov": _TR["m"]}
+    for g in range(G):
+        out[f"Sz{g}"] = O[:, 1 + g]
+    return out

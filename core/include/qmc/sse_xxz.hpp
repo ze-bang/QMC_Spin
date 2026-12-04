@@ -15,7 +15,8 @@
 // (vertex, entrance) bounces with probability > 0.25 (at most 4 (spread + t)). Both rules matter: eps = 0 leaves some
 // diagonal vertices at zero weight, which is not ergodic on graphs with odd cycles; and in the spin-ice regime a
 // small eps makes the loops' Green's function estimator heavy-tailed (docs/sse_xxz.md). The loop number per sweep is adapted while adapt = true (target:
-// 2 n vertex visits per sweep) and frozen otherwise; the cutoff M grows as in SseIsing (sse_core.hpp).
+// 2 n vertex visits per sweep on average, LoopAdapt below) and frozen otherwise; the cutoff M grows as in SseIsing
+// (sse_core.hpp).
 //
 // Estimators (measure(), obs_names()): E (time-averaged diagonal energy + off-diagonal -n_od / beta, per site), En
 // (-n / beta + shift, per site), n and n^2 (C = <n^2> - <n>^2 - <n>), M = sum S^z / N and M2 = (sum S^z)^2 / N
@@ -99,6 +100,41 @@ public:
     std::string vertex_report() const;       // per type: parameters, eps, weights, bounce probabilities
 };
 
+// Loops per sweep while thermalizing (SseXxz::adapt): nloops = 2 / phi, phi = the mean number of vertex visits per
+// loop per operator, as a ratio of discounted sums over the adapting sweeps so far. At adapting sweep s the sums keep
+// a factor 1 - 2/s of their old value, so sweep j weighs (j - 1) j / ((s - 1) s): the newest third of the sweeps
+// dominates and the short loops of the first sweeps (string still filling) fade. A sweep with a long loop adds its
+// whole length at once, so nloops drops at once; nloops rises by at most 2 nloops + 1 per sweep. A loop phase undone
+// by the hang guard counts with the visits it made, so it lowers nloops too.
+// Earlier builds set nloops halfway to (that sweep's own visits -> 2n). That follows the typical sweep, not the mean,
+// and can drop by at most a factor 2 per sweep while it can rise without bound: with heavy-tailed loop lengths (rare
+// loops of many n visits) the mean visits per sweep settled far above 2n (docs/sse_xxz.md, "Loops and the cutoff").
+struct LoopAdapt {
+    double visits = 0, opsum = 0;             // discounted sums: vertex visits; loops started x n
+    int64_t sweeps = 0;                       // adapting sweeps so far
+    // one adapting sweep: `started` loops on a string of n operators made `steps` visits; returns the new nloops
+    int64_t update(int64_t nloops, uint64_t steps, int64_t started, int64_t n);
+};
+
+// Loop-length record for diagnostics (no effect on the simulation): loops and their visits in log2 bins of the
+// loop length (bin b: 2^b <= length < 2^(b+1)), loop phases, their visits and the longest of each. Cleared by the
+// caller (qmc-sse prints it with QMC_SSE_PROGRESS=<sweeps>).
+struct LoopDiag {
+    std::array<uint64_t, 64> count{}, vis{};
+    uint64_t phases = 0, visits = 0, max_phase = 0, max_loop = 0;
+    void clear() { *this = LoopDiag{}; }
+};
+
+// Seconds spent in the phases of sweep() while SseXxz::timing is on (diagnostics only, no effect on the simulation):
+// diagonal update, cutoff growth, vertex list and links, same-link term of G, directed loops, and the rest (G sample,
+// write-back). Cleared by the caller (qmc-sse prints them per sweep with QMC_SSE_PROGRESS=<sweeps>). Since the
+// vertex list is built inside the diagonal pass, diag includes the vertex list
+// and links, link is only the closing of the periodic links with the wrap term of G, and same is 0.
+struct SweepTimes {
+    double diag = 0, grow = 0, link = 0, same = 0, loop = 0, back = 0;
+    void clear() { *this = SweepTimes{}; }
+};
+
 class SseXxz {
 public:
     SseXxz(const XxzTables& t, double beta);
@@ -111,6 +147,11 @@ public:
     bool adapt = true;                        // adapt nloops (thermalization only)
     double loop_cap = 1e4;                    // hang guard: a loop phase longer than loop_cap * (4n + 100) visits is
                                               // undone and counted in aborts (biases G: flagged "loop-aborts")
+    LoopAdapt adapt_state;                    // state of the nloops adaptation (checkpointed by qmc-sse)
+    LoopDiag diag;                            // loop-length record (diagnostics only)
+    bool timing = false;                      // time the phases of sweep() into `times` (diagnostics only)
+    SweepTimes times;
+    uint64_t last_steps = 0;                  // vertex visits of the last loop phase (aborted ones included)
     // statistics since the last reset_stats()
     uint64_t grow_events = 0, loops = 0, loop_steps = 0, bounces = 0, aborts = 0, sweeps = 0;
 
@@ -129,12 +170,18 @@ public:
     std::vector<double> gsub, gcls;
 
 private:
-    void build_vertices();
+    struct BondSites { int32_t i, j, type; };   // compact copy of T->bonds for the inner loops
+    struct DiagPass;                          // sse_diagonal policy that also builds the vertex list
+    void close_links();
     void loop_update(Rng& r);
     void write_back(Rng& r);
-    std::vector<int32_t> vb_;
-    std::vector<int64_t> vpos_, link_, first_, last_;
-    std::vector<uint8_t> vleg_, vsave_;
+    std::vector<BondSites> bs_;
+    // Vertex list of the current sweep, in string order (vertex v = the v-th operator; leg 4 v + l), built during the
+    // diagonal update. Buffers only grow (capacity >= the cutoff); entries [0, n) are valid.
+    std::vector<int32_t> vb_;                 // per vertex: bond
+    std::vector<int64_t> vpos_;               // per vertex: slot in ops
+    std::vector<int64_t> link_, first_, last_;   // per leg: the linked leg; per site: its first and last leg
+    std::vector<uint8_t> vleg_, vsave_;       // per vertex: leg state; copy for undoing an aborted loop phase
     std::vector<double> same_;                // per site: sum over its links of g (g + 1)
     std::vector<double> graw_sub_, graw_cls_;
 };

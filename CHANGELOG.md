@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+- `qmc-sse` / `SseXxz`: lower fixed cost per sweep. The vertex list is built inside the diagonal pass and the
+  same-link term of G is summed while linking, instead of a separate walk over every site's links; tighter inner
+  loops. Same output at a fixed seed, byte for byte. A 432-site pyrochlore sweep in the spin-ice regime runs about
+  2x faster (fixed part per sweep about 4x smaller); loop-dominated cases gain a few percent.
+  `QMC_SSE_PROGRESS` lines also carry the mean seconds per sweep of each phase (`t_diag` ... `t_meas`).
+
+## 1.0.0 (2026-12-04)
+- Stable release: every engine's validation checks (exact and reference results, comparisons between engines) rerun
+  on one build and passed.
+- `qmc-worm field=x,y,z` (pyrochlore): the field term −h Σ (n·z_i) S^z_i in the local frames and the transverse term
+  −Σ Δ_i S^x_i of `qmc-tfim`, plus the hop term; `thermo.csv` gains `Mn` (= `qmc-tfim`'s M), `dMndT`, `chin` = dMn/dh
+  and `Sz<g>`, from time-averaged S^z (docs/worm.md, "Field direction and random transverse fields").
+- `qmc-worm` per-site transverse fields: `dist=`, `delta_file=`, `disorder_seed=`, `realization=` as in `qmc-tfim`;
+  `disorder.json`.
+- World-line flips in the worm (`lineflip=`, `Worm.lineflip_rate`): on by default only with the keys above; a direct
+  move for sites with neither a transverse field nor a hop partner.
+- Field-node moves in the worm (`fieldmove=`, `Worm.fieldmove_rate`): insert or remove two adjacent transverse-field
+  nodes, or move one by heat bath, in the Z sector; on by default only with the keys above. Without them many field
+  nodes (large Δ_i/T on part of the sites) relax over 10⁴+ sweeps.
+- `qmc_suite.exact.projected` (dense ED with the Kubo susceptibility of any diagonal operator) and
+  `exact.trace_projected` (complete-basis Lanczos trace of models with hops).
+- Runs without the new keys give the same output as before, byte for byte (qmc-worm).
+- `qmc-sse` / `SseXxz`: the number of directed loops per sweep is now adapted from the mean loop length over the
+  thermalization (`LoopAdapt`; target 2n vertex visits per sweep on average) instead of halfway to each sweep's own
+  value. The old rule followed the typical sweep, so with heavy-tailed loop lengths (spin-ice regime) the mean cost per
+  sweep settled many times above the target and long thermalizations ran several times slower per sweep than short
+  ones. This changes the random-number path: fixed-seed `qmc-sse` output differs from earlier builds (statistically
+  the same).
+- `qmc-sse` writes a checkpoint during thermalization every `ckpt_every` × `bin` sweeps, so a run stopped before
+  measuring can resume; `QMC_SSE_PROGRESS=<k>` prints the loop record every k sweeps on stderr (no file changes).
+
 ## 0.1.0 (first public release)
 Engines
 - Directed-loop stochastic series expansion for U(1) spin-1/2 models (`SseXxz`, `qmc-sse`, `run_sse`): S^zS^z,

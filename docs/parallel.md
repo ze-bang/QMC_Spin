@@ -16,12 +16,14 @@ All engines are single-threaded per Markov chain; parallelism comes from running
   is replaced per run, and `out=` must contain one for each varied key. `-j` defaults to the cores the process may use
   (`$SLURM_CPUS_PER_TASK` inside a Slurm job). `--dry-run` prints the runs.
 - **Uneven run times (qmc-sse):** the number of directed loops per sweep is fixed at the end of thermalization and
-  differs between seeds, and the time per sweep grows with it. In the benchmark of `benchmarks/RESULTS.md`, 3 of 192
-  seeds kept 4 to 9 times the median loop count, and the slowest run took 3.5 times as long as the median one. A batch
-  with exactly as many runs as cores therefore ends with idle cores while its slowest runs finish: give `qmc batch`
-  several runs per core (a core that finishes takes the next run), or use a job array. Each run's `loops.csv` shows
-  its loop count (`nloops`). The same spread between the temperatures of one program makes it run at the pace of its
-  heaviest temperature.
+  can differ between seeds, and the time per sweep grows with it. Up to 0.1.0 it was the last value of a per-sweep
+  rule, and in the benchmark of `benchmarks/RESULTS.md` 3 of 192 seeds kept 4 to 9 times the median loop count, so the
+  slowest run took 3.5 times as long as the median one. Since then it comes from the mean loop length over the
+  thermalization (docs/sse_xxz.md, "Loops and the cutoff"), which should narrow that spread. A batch with exactly as
+  many runs as cores still ends with idle cores while its slowest runs finish: give `qmc batch` several runs per core
+  (a core that finishes takes the next run), or use a job array. Each run's `loops.csv` shows its loop count
+  (`nloops`). The same spread between the temperatures of one program makes it run at the pace of its heaviest
+  temperature.
 - **On a cluster:** one job with `--cpus-per-task=N` that calls `qmc batch -j $SLURM_CPUS_PER_TASK ...` keeps a node
   busy with one output folder per run. A job array works too (`#SBATCH --array=1-64`, then
   `qmc-sse ... seed=$SLURM_ARRAY_TASK_ID out=runs/x_s$SLURM_ARRAY_TASK_ID`). Each run writes a handful of files;

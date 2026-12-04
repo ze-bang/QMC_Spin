@@ -8,6 +8,7 @@ import json
 import math
 import os
 import subprocess
+import time
 
 import numpy as np
 import pytest
@@ -359,6 +360,45 @@ def test_qmc_sse_run_folder(qmc_sse, tmp_path):
     bad = run(qmc_sse, str(tmp_path / "e"), "model=xxz", "cluster=triangular:L=3", "Jxy=1", "T=1", "sweeps=10", "therm=1",
               "allow_dirty=1", check=False)
     assert bad.returncode != 0 and "sign problem" in bad.stderr
+
+
+def test_qmc_sse_resume_in_thermalization(qmc_sse, tmp_path):
+    """A run stopped or killed during thermalization resumes to the output of the uninterrupted run: thermalization
+    writes checkpoints every ckpt_every * bin sweeps, and they hold the state of the loop-number adaptation.
+    QMC_SSE_PROGRESS=<k> prints one progress line per temperature every k sweeps and changes no file."""
+    base = ["model=pyrochlore", "cluster=pyrochlore:L=1", "Jpm=0.05", "T=0.1,0.5", "sweeps=400", "therm=600", "bin=20",
+            "ckpt_every=5", "seed=4", "allow_dirty=1"]
+    files = ("bins.jsonl", "thermo.csv", "corr.csv", "loops.csv")
+    a, c, d = (str(tmp_path / x) for x in "acd")
+    run(qmc_sse, a, *base)
+    run(qmc_sse, c, *base, "stop_after=250")          # checkpoints at sweeps 100, 200 (thermalization) and 250
+    run(qmc_sse, c, *base, "resume=1")
+    for f in files:
+        assert open(os.path.join(a, f)).read() == open(os.path.join(c, f)).read(), f
+    p = subprocess.run([qmc_sse, f"out={d}", *base], capture_output=True, text=True,
+                       env={**os.environ, "QMC_SSE_PROGRESS": "100"})
+    assert p.returncode == 0, p.stderr
+    for f in files:
+        assert open(os.path.join(a, f)).read() == open(os.path.join(d, f)).read(), f
+    lines = [x for x in p.stderr.splitlines() if x.startswith("# progress ")]
+    assert len(lines) == 2 * 10 and "phase=therm" in lines[0] and "phase=meas" in lines[-1] and " hist=" in lines[0]
+    # killed in a long thermalization (no stop_after): resumes from the last periodic checkpoint
+    long = ["model=pyrochlore", "cluster=pyrochlore:L=1", "Jpm=0.05", "T=0.3", "sweeps=200", "therm=200000", "bin=10",
+            "ckpt_every=10", "seed=6", "allow_dirty=1"]
+    e, g = str(tmp_path / "e"), str(tmp_path / "g")
+    run(qmc_sse, e, *long)
+    proc = subprocess.Popen([qmc_sse, f"out={g}", *long], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ck, t0 = os.path.join(g, "checkpoint", "state.bin"), time.time()
+    while not os.path.exists(ck) and proc.poll() is None and time.time() - t0 < 60:
+        time.sleep(0.002)
+    proc.kill()
+    proc.wait()
+    if json.load(open(os.path.join(g, "manifest.json")))["status"] == "complete":
+        pytest.skip("the run ended before it could be killed")
+    assert os.path.exists(ck)
+    run(qmc_sse, g, *long, "resume=1")
+    for f in files:
+        assert open(os.path.join(e, f)).read() == open(os.path.join(g, f)).read(), f
 
 
 def _slot_bins(run_dir, names, k):

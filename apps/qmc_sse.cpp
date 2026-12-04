@@ -25,10 +25,17 @@
 // in <= 32 blocks, flags), corr.csv (class-resolved G_ij and <S^z_i S^z_j>: class = sub_i * N + j', j' = j translated with i into cell
 // 0; mean and bin error), loops.csv (loops per sweep, bounce fraction, mean loop length, aborts, cutoff),
 // vertex.txt (solved vertex tables), checkpoint/.
+// Environment: QMC_SSE_PROGRESS=<k> prints, every k sweeps, one line per temperature on stderr ("# progress ...": n,
+// nloops, the visits of the last loop phase, mean and largest visits per loop phase and the loop lengths of those k
+// sweeps as log2 bins "b:loops:visits", seconds, and the mean seconds per sweep of each phase of those k sweeps:
+// t_diag diagonal update, t_grow cutoff growth, t_link vertex list and links, t_same same-link term of G, t_loop
+// directed loops, t_back G sample and write-back, t_meas measurement). Diagnostics only: the run folder's files are
+// the same with it.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -115,6 +122,7 @@ int main(int argc, char** argv) {
         const int pt_feedback = std::stoi(a["pt_feedback"]);
         if (pt_feedback && !pt) throw std::runtime_error("pt_feedback needs pt=1");
         if (pt_feedback < 0 || pt_feedback > 20) throw std::runtime_error("pt_feedback: 0..20 iterations");
+        const int64_t progress = std::max<int64_t>(0, std::atoll(env_or("QMC_SSE_PROGRESS", "0").c_str()));
         const double eps = a["eps"] == "auto" ? -1.0 : std::stod(a["eps"]);
         if (a["eps"] != "auto" && eps < 0) throw std::runtime_error("eps must be auto or >= 0");
 
@@ -169,6 +177,8 @@ int main(int argc, char** argv) {
         Slots<SseXxz> R;       // per temperature, each on its own cache lines (qmc/slots.hpp)
         Slots<Rng> rng;
         for (int k = 0; k < nT; ++k) { R.emplace_back(tab, 1.0 / Ts[k]); rng.emplace_back(seed, (stream << 20) + k); }
+        for (int k = 0; k < nT; ++k) R[k].timing = progress > 0;
+        Slots<double> tmeas(nT);                                                          // seconds in measure + corr
         std::vector<std::vector<Observable>> obs(nT);
         for (auto& v : obs) for (auto& nm : names) v.emplace_back(nm, bl);
         std::vector<std::vector<std::vector<double>>> allbins(nT);
@@ -200,6 +210,11 @@ int main(int argc, char** argv) {
                 R[k].n = c.get_val<int64_t>(p + "n");
                 R[k].nloops = c.get_val<int64_t>(p + "nloops");
                 R[k].adapt = c.get_val<int>(p + "adapt") != 0;
+                if (c.has(p + "adapt_state")) {                // absent in checkpoints of builds before LoopAdapt
+                    const auto as = c.get_vec<double>(p + "adapt_state");
+                    R[k].adapt_state.visits = as.at(0); R[k].adapt_state.opsum = as.at(1);
+                    R[k].adapt_state.sweeps = (int64_t)as.at(2);
+                }
                 const auto st = c.get_vec<uint64_t>(p + "stats");
                 R[k].grow_events = st.at(0); R[k].loops = st.at(1); R[k].loop_steps = st.at(2); R[k].bounces = st.at(3);
                 R[k].aborts = st.at(4); R[k].sweeps = st.at(5);
@@ -266,6 +281,8 @@ int main(int argc, char** argv) {
                 c.put_val(p + "n", R[k].n);
                 c.put_val(p + "nloops", R[k].nloops);
                 c.put_val(p + "adapt", int(R[k].adapt));
+                c.put_vec(p + "adapt_state", std::vector<double>{R[k].adapt_state.visits, R[k].adapt_state.opsum,
+                                                                 double(R[k].adapt_state.sweeps)});
                 c.put_vec(p + "stats", std::vector<uint64_t>{R[k].grow_events, R[k].loops, R[k].loop_steps, R[k].bounces,
                                                              R[k].aborts, R[k].sweeps});
                 for (auto& o : obs[k]) c.put_obs(p + o.name, o);
@@ -300,6 +317,7 @@ int main(int argc, char** argv) {
                 const uint64_t g0 = R[k].grow_events;
                 R[k].sweep(rng[k], true);
                 if (measuring) {
+                    const auto tm0 = progress ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     if (R[k].grow_events != g0) ++grow_meas[k];
                     R[k].measure(sample[k]);
                     if (ncls) {
@@ -312,6 +330,7 @@ int main(int argc, char** argv) {
                             cfill[k] = 0;
                         }
                     }
+                    if (progress) tmeas[k] += std::chrono::duration<double>(std::chrono::steady_clock::now() - tm0).count();
                 }
             }
             if (pt) {
@@ -338,6 +357,34 @@ int main(int argc, char** argv) {
                     for (int o = 0; o < nobs; ++o) obs[k][o].add(sample[k][o]);
             ++step;
             replica_sweeps += nT;
+            if (progress && step % progress == 0) {
+                const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+                for (int k = 0; k < nT; ++k) {
+                    LoopDiag& d = R[k].diag;
+                    uint64_t nl = 0;
+                    for (auto c : d.count) nl += c;
+                    std::ostringstream pl;
+                    pl << "# progress slot=" << k << " step=" << step << " phase=" << (step <= therm ? "therm" : "meas")
+                       << " n=" << R[k].n << " nloops=" << R[k].nloops << " last_visits=" << R[k].last_steps
+                       << " phases=" << d.phases << " mean_visits=" << (d.phases ? double(d.visits) / double(d.phases) : 0.0)
+                       << " max_visits=" << d.max_phase << " loops=" << nl
+                       << " mean_loop=" << (nl ? double(d.visits) / double(nl) : 0.0) << " max_loop=" << d.max_loop
+                       << " aborts=" << R[k].aborts << " sec=" << sec;
+                    const SweepTimes& tt = R[k].times;
+                    const double w = double(progress);
+                    pl << " t_diag=" << tt.diag / w << " t_grow=" << tt.grow / w << " t_link=" << tt.link / w
+                       << " t_same=" << tt.same / w << " t_loop=" << tt.loop / w << " t_back=" << tt.back / w
+                       << " t_meas=" << tmeas[k] / w << " hist=";
+                    bool f = true;
+                    for (int b = 0; b < 64; ++b)
+                        if (d.count[b]) { pl << (f ? "" : ",") << b << ":" << d.count[b] << ":" << d.vis[b]; f = false; }
+                    std::cerr << pl.str() << "\n";
+                    d.clear();
+                    R[k].times.clear();
+                    tmeas[k] = 0;
+                }
+                std::cerr.flush();
+            }
             bool new_bins = false;
             if (measuring && !obs[0][0].done_bins.empty()) {
                 std::ostringstream line;
@@ -358,7 +405,11 @@ int main(int argc, char** argv) {
                 rf.append_bins(line.str());
                 new_bins = true;
             }
-            if ((new_bins && bins_written % ckpt_every == 0) || step == therm || step == stop_after || step == total) save();
+            // checkpoints: every ckpt_every bins, and in thermalization every ckpt_every * bin sweeps (so a run stopped by a
+            // time limit before measuring can resume), at the end of thermalization, at stop_after and at the end
+            if ((new_bins && bins_written % ckpt_every == 0) || (step < therm && step % (int64_t(ckpt_every) * bl) == 0) ||
+                step == therm || step == stop_after || step == total)
+                save();
             if (step == stop_after && step < total) {
                 std::cout << "stopped after " << step << " steps (stop_after); resume=1 continues\n";
                 return 0;

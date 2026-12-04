@@ -41,10 +41,31 @@ probability above 0.25 (at most 4 (spread + t)). Both rules guard against failur
 An explicit `eps=<value>` is honoured (an expert setting; ε = 0 on non-bipartite lattices reproduces trap 1).
 
 ## Loops and the cutoff
-The number of loops per sweep is adapted during thermalization (target 2n vertex visits per sweep) and frozen when
-measuring starts. The frozen value comes from the last thermalization sweeps and differs between seeds (Heisenberg
-square L = 16 at T = 0.1: median 9 over 192 seeds, but 36, 51 and 78 for three of them); any value gives correct
-averages, but the time per sweep grows with it, so equal runs can take unequal times (`loops.csv`, docs/parallel.md).
+The number of loops per sweep is adapted during thermalization and frozen when measuring starts (`loops.csv` gives
+the frozen value). The target is 2n vertex visits per sweep on average: nloops = 2/φ, where φ is the mean number of
+visits per loop per operator, estimated as a ratio of discounted sums over the thermalization so far (at adapting
+sweep s the sums keep a factor 1 − 2/s, so sweep j counts with weight ≈ (j/s)² and the newest third dominates;
+`LoopAdapt` in `qmc/sse_xxz.hpp`). A sweep with a long loop lowers nloops at once; nloops rises by at most a factor
+2 (+1) per sweep; a loop phase stopped by the hang guard counts with the visits it made. Any value gives correct
+averages: nloops sets the time per sweep and the autocorrelation time, not the expectation values.
+
+Builds up to 0.1.0 set nloops after every thermalization sweep halfway to the value that would have given that
+sweep's own visits 2n. That rule follows the typical sweep, not the mean, and it can lower nloops by at most a factor
+2 per sweep while it can raise it without bound. With heavy-tailed loop lengths (in the spin-ice regime, rare loops of
+many n visits among short ones) it settled where most sweeps visit about 2n and the rare long loops make the mean cost
+per sweep many times that, so a long thermalization ran several times slower per sweep than a short one; its frozen
+value also varied widely between seeds (Heisenberg square L = 16 at T = 0.1: median 9 over 192 seeds, but 36, 51 and
+78 for three of them), so equal runs took unequal times (docs/parallel.md). The new rule changes the random-number
+path at a fixed seed, so runs of earlier builds are not reproduced bit for bit.
+
+`QMC_SSE_PROGRESS=<k>` (environment) makes `qmc-sse` print, every k sweeps, one line per temperature on stderr: n,
+nloops, the visits of the last loop phase, the mean and largest visits per loop phase, and the loop lengths of those
+k sweeps in log2 bins (`b:loops:visits`, bin b holding lengths 2^b to 2^(b+1) − 1), and the mean seconds per sweep
+of each phase over those k sweeps (`t_diag` diagonal update with the vertex list and links, `t_grow` cutoff growth,
+`t_link` closing the periodic links, `t_same` 0 since the same-link term of G is summed while linking, `t_loop`
+directed loops, `t_back` G sample and write-back, `t_meas` measurement). It changes no output file.
+Thermalization writes a checkpoint every `ckpt_every` × `bin` sweeps (with the adaptation state), so a run stopped by
+a time limit before measuring resumes with `resume=1` instead of starting over.
 The cutoff grows as in `SseIsing`. `presize()` (used by `qmc-sse`) sizes the empty string for the target temperature
 before the first sweep: starting from a short string, the cutoff grows over ~20 sweeps in which the system is
 effectively hot, which melts an ice start. A loop phase longer than 10⁴ (4n + 100) visits is undone and

@@ -249,6 +249,7 @@ NB_MODULE(_core, m) {
         .def_rw("group", &WormSpec::group).def_rw("group_names", &WormSpec::group_names)
         .def_rw("pyrochlore", &WormSpec::pyrochlore).def_ro("hex_rejected", &WormSpec::hex_rejected)
         .def_rw("ordered", &WormSpec::ordered)
+        .def_rw("mw", &WormSpec::mw).def_rw("mnorm", &WormSpec::mnorm).def_rw("nmeas", &WormSpec::nmeas)
         .def_prop_ro("n_hexes", [](const WormSpec& s) { return s.hexes.size(); })
         .def_prop_ro("hexes", [](const WormSpec& s) {
             std::vector<std::tuple<std::array<int, 6>, std::array<std::array<int, 2>, 6>>> o;
@@ -271,6 +272,13 @@ NB_MODULE(_core, m) {
     nb::class_<Worm>(m, "Worm")
         .def(nb::init<const WormTables&, double>(), nb::keep_alive<1, 2>())
         .def_ro("beta", &Worm::beta).def_rw("eta", &Worm::eta).def_rw("hex_rate", &Worm::hex_rate)
+        .def_rw("lineflip_rate", &Worm::lineflip_rate)
+        .def("line_stats", [](const Worm& w) { return nb::make_tuple(w.latt, w.lacc, w.lblk); })
+        .def_rw("fieldmove_rate", &Worm::fieldmove_rate)
+        .def("field_stats", [](const Worm& w) {
+            return nb::make_tuple(w.fatt[0], w.facc[0], w.fatt[1], w.facc[1], w.fatt[2], w.facc[2]);
+        })
+        .def("sbar", [](const Worm& w) { std::vector<double> o; w.sbar(o); return o; })
         .def_ro("inG", &Worm::inG).def_ro("nk", &Worm::nk).def_ro("S", &Worm::S)
         .def_prop_ro("nfield", &Worm::nfield).def_prop_ro("n_events", &Worm::n_events)
         .def_ro("init_occ", &Worm::init_occ)

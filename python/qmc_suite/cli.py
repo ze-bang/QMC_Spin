@@ -6,6 +6,8 @@
   qmc analyze RUN...                    binning analysis of each run folder
   qmc combine RUN...                    combine independent seeds (quoted error = seed scatter)
   qmc tfim-average RUN...               disorder average of qmc-tfim runs
+  qmc gfmc run|plan|bracket key=value ...
+                                        Green's-function Monte Carlo (needs jax; docs/gfmc.md)
   qmc version                           build of the compiled core
 """
 import argparse
@@ -127,6 +129,9 @@ def main(argv=None):
         from .api import find_program
         exe = find_program(ENGINES[argv[0]])
         return subprocess.call([exe] + argv[1:])
+    if argv and argv[0] == "gfmc":                  # key=value options, parsed by the GFMC module
+        from .gfmc.cli import main as gfmc_main
+        return gfmc_main(argv[1:])
     p = argparse.ArgumentParser(prog="qmc", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("version")

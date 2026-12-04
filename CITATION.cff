@@ -5,7 +5,7 @@ abstract: "Quantum Monte Carlo for spin-1/2 lattice models: directed-loop and tr
 authors:
   - family-names: "Zhou"
     given-names: "Zhengbang"
-version: "0.1.0"
+version: "1.0.0"
 license: MIT
 repository-code: "https://github.com/ze-bang/QMC_Spin"
 keywords:

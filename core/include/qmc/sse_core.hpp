@@ -50,10 +50,14 @@ inline void sse_grow(std::vector<int32_t>& ops, int64_t n, int64_t len, Rng& r) 
 // An empty slot gets the diagonal operator codes[alias.draw()] with probability min(1, bL / (M - n)) times
 // pol.accept(code, r) (the ratio W(state) / Wmax of that operator, drawn by the policy); a diagonal operator is removed
 // with probability min(1, (M - n + 1) / bL); an off-diagonal operator only propagates the state (pol.propagate).
-// Policy: bool offdiag(int32_t op) const; void propagate(int32_t op); bool accept(int32_t code, Rng& r).
+// Policy: bool offdiag(int32_t op) const; void propagate(int32_t op); bool accept(int32_t code, Rng& r); optionally
+// void vertex(int64_t p, int32_t op), called for every operator the pass leaves in the string (at slot p), in string
+// order, with the state just below it (before propagate for an off-diagonal one): SseXxz builds its vertex list there,
+// in the same pass.
 template <class Policy>
 inline void sse_diagonal(std::vector<int32_t>& ops, int64_t& n, double bL, const Alias& alias,
                          const std::vector<int32_t>& codes, Rng& r, Policy& pol) {
+    constexpr bool kVertex = requires(Policy& q, int64_t p, int32_t o) { q.vertex(p, o); };
     const int64_t M = (int64_t)ops.size();
     for (int64_t p = 0; p < M; ++p) {
         const int32_t op = ops[p];
@@ -62,12 +66,18 @@ inline void sse_diagonal(std::vector<int32_t>& ops, int64_t& n, double bL, const
             const double x = bL / double(M - n);
             if (x < 1 && r.uniform() >= x) continue;
             const int32_t code = codes[alias.draw(r)];
-            if (pol.accept(code, r)) { ops[p] = code; ++n; }
+            if (pol.accept(code, r)) {
+                ops[p] = code;
+                ++n;
+                if constexpr (kVertex) pol.vertex(p, code);
+            }
         } else if (pol.offdiag(op)) {
+            if constexpr (kVertex) pol.vertex(p, op);
             pol.propagate(op);
         } else {
             const double x = double(M - n + 1) / bL;
             if (x >= 1 || r.uniform() < x) { ops[p] = 0; --n; }
+            else if constexpr (kVertex) pol.vertex(p, op);
         }
     }
 }

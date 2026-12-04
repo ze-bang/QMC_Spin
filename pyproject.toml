@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "qmc-spin"
-version = "0.1.0"
+version = "1.0.0"
 description = "Quantum Monte Carlo for spin-1/2 lattice models: directed-loop and transverse-field Ising SSE, continuous-time worm, replica exchange, with exact references and error analysis"
 readme = "README.md"
 license = {text = "MIT"}

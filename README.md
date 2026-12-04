@@ -9,7 +9,7 @@ and provenance layer, and one error analysis:
 |---|---|---|---|---|
 | Directed-loop stochastic series expansion (SSE) | `qmc-sse`, `run_sse`, `SseXxz` | U(1) XXZ: S^zS^z, hopping (S⁺S⁻ + h.c.), longitudinal field, on any lattice after a sign gauge | E, C, uniform and staggered susceptibilities, stiffness, S^z correlations, transverse Green's functions | Bethe ansatz, free fermions, exact diagonalization, the square-lattice ground-state energy (Sandvik 1997) |
 | SSE for transverse-field Ising models | `qmc-tfim`, `run_tfim`, `SseIsing` | S^zS^z, longitudinal and (random) transverse fields; any signs | E, C, M, dM/dT, bond energies, ⟨S^z⟩, ⟨S^x⟩ per sublattice | Jordan–Wigner, free spins, exact diagonalization, ice-state counts |
-| Continuous-time worm | `qmc-worm`, `run_worm`, `Worm` | XXZ plus a transverse field (single-spin flips); pyrochlore hexagon ring-flip moves | E, C, ⟨S^x⟩, Green's functions per sublattice pair | Jordan–Wigner, free fermions, exact diagonalization |
+| Continuous-time worm | `qmc-worm`, `run_worm`, `Worm` | XXZ plus a uniform or per-site random transverse field (single-spin flips); pyrochlore hexagon ring-flip moves; pyrochlore field along any direction in local frames (`field=`) | E, C, ⟨S^x⟩, Green's functions per sublattice pair; with `field=`: projected M, dM/dT, χ, ⟨S^z⟩ per sublattice | Jordan–Wigner, free fermions, exact diagonalization, `qmc-tfim` |
 | Replica exchange in temperature | `pt=1` in `qmc-sse`, `qmc-worm`, `qmc-tfim` | — | swap rates, round trips, flow | exact diagonalization (worm, SSE); predicted SSE swap rates |
 | Pyrochlore ice sampler (classical) | `qmc-ice`, `IceSampler` | 2-in-2-out states, all or one polarization sector | loop statistics | exact uniformity over all 16-site ice states |
 
@@ -76,9 +76,9 @@ The `examples/` folder has six scripts, each under a minute on one core, that co
 - Replica exchange: SSE ladders need ~√⟨n⟩ more temperatures than worm ladders (`qmc_suite.sse.pt_ladder` builds
   them); worm replica exchange has been checked up to 128 sites (docs/worm.md).
 - Transverse-field Ising SSE: sites with a transverse field far below T can freeze at low T (flagged; docs/sse_ising.md).
-- Run times of the XXZ SSE differ between seeds (its loop count per sweep is set during thermalization; in one
-  benchmark 2 of 192 seeds took 2.4 and 3.5 times as long as the median), so give `qmc batch` several runs per core
-  (docs/parallel.md).
+- Run times of the XXZ SSE can differ between seeds (its loop count per sweep is set during thermalization; with
+  0.1.0, in one benchmark, 2 of 192 seeds took 2.4 and 3.5 times as long as the median; the count now comes from the
+  mean loop length over the thermalization), so give `qmc batch` several runs per core (docs/parallel.md).
 
 ## Documentation
 - `docs/conventions.md`: spins, terms, lattices, observables (every engine uses these).

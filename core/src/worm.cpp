@@ -90,6 +90,8 @@ WormTables::WormTables(const Model& m, const WormSpec& sp) : N(m.n), spec(sp), m
     ngroup = 1 + *std::max_element(spec.group.begin(), spec.group.end());
     if ((int)spec.group_names.size() < ngroup) throw std::invalid_argument("worm: a name per group");
     if (spec.pyrochlore && ngroup != 4) throw std::invalid_argument("worm: pyrochlore G needs 4 sublattice groups");
+    if (!spec.mw.empty() && ((int)spec.mw.size() != N || !(spec.mnorm > 0) || spec.nmeas < 1))
+        throw std::invalid_argument("worm: spec.mw needs one weight per site, mnorm > 0 and nmeas >= 1");
     gauge.assign(N, 1);
     for (int i = 0; i < N; ++i) gauge[i] = m.g(i);
     std::map<std::pair<int, int>, double> J, t;
@@ -185,6 +187,13 @@ std::vector<std::string> WormTables::obs_names() const {
     std::vector<std::string> o = {"Z", "eZ", "e2Z", "kZ", "xZ", "M", "M2", "q0"};
     for (int a = 0; a < ngroup; ++a)
         for (int b = 0; b < ngroup; ++b) o.push_back("gZ" + spec.group_names[a] + "_" + spec.group_names[b]);
+    // with a projected magnetization (spec.mw): per sweep, over its nmeas measurement points (divided by nmeas): Zm =
+    // fraction in the Z sector; MnZ, Mn2Z, EmZ, MnEZ = sums over those in Z of Mbar, Mbar^2, E/N, Mbar E/N; Sz<g>Z =
+    // sum of the time-averaged S^z per site of group g
+    if (!spec.mw.empty()) {
+        for (const char* x : {"Zm", "MnZ", "Mn2Z", "EmZ", "MnEZ"}) o.push_back(x);
+        for (int a = 0; a < ngroup; ++a) o.push_back("Sz" + spec.group_names[a] + "Z");
+    }
     return o;
 }
 
@@ -200,6 +209,8 @@ std::string WormTables::summary() const {
 
 // ---------------------------------------------------------------------------------------------------- the worm
 Worm::Worm(const WormTables& t, double b) : T(&t), N(t.N), beta(b) {
+    for (int i = 0; i < N; ++i)
+        if (t.lam[i] > 0) fsites_.push_back(i);
     set_probabilities();
     std::vector<uint8_t> occ(N, 0);
     init(occ);
@@ -214,6 +225,8 @@ void Worm::set_probabilities() {
 void Worm::reset_stats() {
     for (int k = 0; k < 8; ++k) att[k] = acc[k] = 0;
     for (int k = 0; k < 3; ++k) hatt[k] = hacc[k] = hblk[k] = 0;
+    latt = lacc = lblk = 0;
+    for (int k = 0; k < 3; ++k) fatt[k] = facc[k] = 0;
 }
 
 void Worm::init(const std::vector<uint8_t>& o) {
@@ -579,12 +592,25 @@ void Worm::step(Rng& r) {
 void Worm::run(Rng& r, int64_t steps, WormAcc* a) {
     const bool hex = hex_rate > 0 && !T->spec.hexes.empty();
     if (hex_rate > 0 && !(T->hex_t > 0)) throw std::runtime_error("hexagon moves need a uniform hop amplitude on every hexagon bond");
+    const bool lf = lineflip_rate > 0;
+    const bool fm = fieldmove_rate > 0 && !fsites_.empty();
+    const int fm_whole = fm ? (int)std::floor(fieldmove_rate) : 0;
+    const double fm_frac = fm ? fieldmove_rate - fm_whole : 0.0;
     const int ng = T->ngroup;
     const double invN = 1.0 / N;
+    // projected-magnetization points: the steps s where floor((s + 1) K / steps) increases (K points, the last at s =
+    // steps - 1)
+    const int64_t K = T->spec.mw.empty() ? 0 : std::min<int64_t>(std::max(1, T->spec.nmeas), steps);
     for (int64_t s = 0; s < steps; ++s) {
         step(r);
         if (hex && !inG && r.uniform() < hex_rate) hex_move(r);
+        if (lf && !inG && r.uniform() < lineflip_rate) line_flip(r);
+        if (fm && !inG) {
+            for (int k = 0; k < fm_whole; ++k) field_move(r);
+            if (fm_frac > 0 && r.uniform() < fm_frac) field_move(r);
+        }
         if (!a) continue;
+        if (K && !inG && (s + 1) * K / steps != s * K / steps) measure_m(a);
         if (!inG) {
             const double noff = (double)n_events();
             const double e = ((S - noff) / beta + T->e_const) * invN;
@@ -601,12 +627,167 @@ void Worm::run(Rng& r, int64_t steps, WormAcc* a) {
 
 void Worm::sample(const WormAcc& A, int64_t steps, std::vector<double>& v) const {
     const int ng = T->ngroup;
-    v.assign(8 + ng * ng, 0.0);
+    const bool pm = !T->spec.mw.empty();
+    v.assign(8 + ng * ng + (pm ? 5 + ng : 0), 0.0);
     const double inv = 1.0 / double(steps);
     v[0] = A.nZ * inv; v[1] = A.sE * inv; v[2] = A.sE2 * inv; v[3] = A.sK * inv; v[4] = A.sX * inv;
     const auto mq = tau0_stats();
     v[5] = mq.first / N; v[6] = mq.first * mq.first / N; v[7] = mq.second;
     for (int g = 0; g < ng * ng; ++g) v[8 + g] = A.cG[g] / (2.0 * eta * beta * N) * inv;
+    if (pm) {
+        const double im = 1.0 / double(std::min<int64_t>(std::max(1, T->spec.nmeas), steps));
+        double* w = &v[8 + ng * ng];
+        w[0] = A.mZ * im; w[1] = A.mM * im; w[2] = A.mM2 * im; w[3] = A.mE * im; w[4] = A.mME * im;
+        for (int g = 0; g < ng; ++g) w[5 + g] = A.mSz[g] * im;
+    }
+}
+
+void Worm::sbar(std::vector<double>& out) const {
+    out.resize(N);
+    for (int s = 0; s < N; ++s) {
+        if (cnt[s] == 0) { out[s] = nempty[s] - 0.5; continue; }
+        // segments [t_q, t_next(q)) carry nafter_q; the last one wraps to the first event (first[s] is the earliest)
+        const int f = first[s];
+        int q = f;
+        double I = 0.0;
+        for (int c = 0; c < cnt[s]; ++c) {
+            const int nx = nd[q].next;
+            const double tn = (c + 1 < cnt[s]) ? nd[nx].t : beta + nd[f].t;
+            I += nd[q].nafter * (tn - nd[q].t);
+            q = nx;
+        }
+        out[s] = I / beta - 0.5;
+    }
+}
+
+void Worm::measure_m(WormAcc* a) {
+    const WormSpec& sp = T->spec;
+    sbar(sbar_);
+    double M = 0.0;
+    for (int s = 0; s < N; ++s) {
+        M += sp.mw[s] * sbar_[s];
+        a->mSz[sp.group[s]] += sbar_[s] / T->group_size[sp.group[s]];
+    }
+    M /= sp.mnorm;
+    const double e = energy() / N;
+    a->mZ += 1; a->mM += M; a->mM2 += M * M; a->mE += e; a->mME += M * e;
+}
+
+// ------------------------------------------------------------------------------------------- world-line flips
+void Worm::flip_line(int s) {
+    if (cnt[s] == 0) { nempty[s] ^= 1; return; }
+    int q = first[s];
+    for (int c = 0; c < cnt[s]; ++c, q = nd[q].next) nd[q].nafter ^= 1;
+}
+
+void Worm::line_flip(Rng& r) {
+    const int s = (int)r.below(N);
+    latt++;
+    if (cnt[s] > 0) {                          // only field nodes may sit on the line (a kink ties it to a partner)
+        int q = first[s];
+        for (int c = 0; c < cnt[s]; ++c, q = nd[q].next)
+            if (nd[q].type != FIELD) { lblk++; return; }
+    }
+    lf_site_[0] = s;
+    const double S0 = local_action(lf_site_);
+    flip_line(s);
+    const double dS = local_action(lf_site_) - S0;
+    if (dS <= 0 || r.uniform() < std::exp(-dS)) {
+        if (cnt[s] > 0) {                      // raising <-> lowering (same site: X unchanged)
+            int q = first[s];
+            for (int c = 0; c < cnt[s]; ++c, q = nd[q].next) field_retype(q);
+        }
+        S += dS;
+        lacc++;
+    } else {
+        flip_line(s);
+    }
+}
+
+// ------------------------------------------------------------------------------------------- field-node moves
+void Worm::field_move(Rng& r) {
+    const double x = r.uniform();
+    if (x < 1.0 / 3.0) field_insert(r);
+    else if (x < 2.0 / 3.0) field_remove(r);
+    else field_shift(r);
+}
+
+// two field nodes on a random field site flip a heat-bath segment (as create, with both ends parked at once)
+void Worm::field_insert(Rng& r) {
+    fatt[0]++;
+    const int nfs = (int)fsites_.size();
+    const int s = fsites_[r.below(nfs)];
+    const double tau0 = r.uniform() * beta;
+    const int d = rdir(r);
+    const int n = occ(s, tau0);
+    const int sg = (n == 0) ? 1 : -1;
+    const double Lmax = bound_dist(s, tau0, d);
+    build_hb(s, tau0, d, Lmax, sg);
+    const double logA = 2.0 * std::log(T->lam[s]) + std::log((double)nfs * beta) + hb_.logOmega - std::log((double)(nfield() + 2));
+    if (std::log(r.uniform_pos()) >= logA) return;
+    double logw;
+    const double x = hb_sample(r, logw);
+    const int a = newnode(), b = newnode();
+    nd[a] = Node{tau0, s, FIELD, -1, -1, -1, 0};
+    nd[b] = Node{wrapT(tau0 + d * x), s, FIELD, -1, -1, -1, 0};
+    if (d > 0) { nd[a].nafter = 1 - n; nd[b].nafter = n; }
+    else { nd[b].nafter = 1 - n; nd[a].nafter = n; }
+    list_insert(a);
+    list_insert(b);
+    field_add(a);
+    field_add(b);
+    S -= logw;
+    facc[0]++;
+}
+
+// the inverse: a random field node a and the next node b of its site in direction d, if that is a field node
+void Worm::field_remove(Rng& r) {
+    fatt[1]++;
+    const int nF = nfield();
+    if (nF < 2) return;
+    const int k = (int)r.below(nF);
+    const int a = (k < (int)fl[0].size()) ? fl[0][k] : fl[1][k - fl[0].size()];
+    const int d = rdir(r);
+    const int s = nd[a].site;
+    const int b = d > 0 ? nd[a].next : nd[a].prev;
+    if (b == a || nd[b].type != FIELD) return;
+    const double ta = nd[a].t, x = distDir(ta, nd[b].t, d);
+    const int c = d > 0 ? nd[b].next : nd[b].prev;                       // first event beyond the pair (a if none)
+    const double Lmax = (c == a) ? beta : distDir(ta, nd[c].t, d);
+    const int n = d > 0 ? nd[nd[a].prev].nafter : nd[a].nafter;          // occupation outside the segment
+    const int sg = (n == 0) ? 1 : -1;
+    build_hb(s, ta, d, Lmax, sg);                                        // the neighbours only: as for the insertion
+    const double logw = hb_logw(x);
+    const double logA = -(2.0 * std::log(T->lam[s]) + std::log((double)fsites_.size() * beta) + hb_.logOmega - std::log((double)nF));
+    if (std::log(r.uniform_pos()) >= logA) return;
+    field_del(a);
+    field_del(b);
+    list_remove(a);
+    list_remove(b);
+    if (cnt[s] == 0) nempty[s] = (uint8_t)n;
+    freenode(a);
+    freenode(b);
+    S += logw;
+    facc[1]++;
+}
+
+// a random field node to a heat-bath time between its neighbouring events (exact conditional draw: always accepted)
+void Worm::field_shift(Rng& r) {
+    fatt[2]++;
+    const int nF = nfield();
+    if (nF == 0) return;
+    const int k = (int)r.below(nF);
+    const int q = (k < (int)fl[0].size()) ? fl[0][k] : fl[1][k - fl[0].size()];
+    const int s = nd[q].site;
+    const int P = nd[q].prev, Nx = nd[q].next;
+    const double Lmax = (P == Nx) ? beta : distUp(nd[P].t, nd[Nx].t);
+    build_hb(s, nd[P].t, +1, Lmax, nd[P].nafter - nd[q].nafter);
+    const double lwold = hb_logw(distUp(nd[P].t, nd[q].t));
+    double lwnew;
+    const double xnew = hb_sample(r, lwnew);
+    S -= (lwnew - lwold);
+    move_time(q, wrapT(nd[P].t + xnew));
+    facc[2]++;
 }
 
 std::pair<double, double> Worm::tau0_stats() const {
