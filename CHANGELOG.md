@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.2.0 (2026-12-10)
+- First release that Spin_Suite 1.0 can plan with: its planner reads the `support/1` answer below directly from
+  this package.
+- **Fix: `qmc-gsse` / `SseGeneral` could freeze its number of loops per sweep.** The number is adapted during
+  thermalization. One very long loop while the string was still filling, or a loop undone by the hang guard, could
+  set 1-8 loops per sweep for the rest of thermalization, and the run then measured a configuration that hardly
+  moved: on the 12-site transverse-field Ising ring at the critical field, T = 0.005, 3 of 16 seeds were 0.001-0.01
+  per site too high in energy, and the spread between seeds hid it. Now a loop undone by the hang guard is left out
+  of the adaptation (it changed nothing and its length is unknown), and loops longer than 2n lower the count at most
+  4 times below what they would give counted at 2n visits each (C++ member `SseGeneral::long_ratio`, default 4).
+  Runs where neither happens give the same output at a fixed seed as 1.1.0, byte for byte; the others take a new
+  random path. Checkpoints keep a fourth number in `adapt_state`; older ones resume.
+- **Public 1.1.0 has this fault, in `qmc-gsse` only** (1.1.0 is the first release with `qmc-gsse`; no other engine is
+  affected). To check a saved 1.1.0 `qmc-gsse` run: for each row of `loops.csv` (one per temperature), coverage =
+  nloops x mean_loop_length / (2 n_mean), one sweep's loop visits over the 2 n_mean the adaptation aims at. Healthy
+  runs give 0.5 or more; frozen ones gave 0.006-0.03. Look also for the flag `no-plateau:E` in `thermo.csv` (the
+  energy's error at the two longest bin lengths differs by over 10 %). Rerun with 1.2.0 any run below 0.5.
+- `qmc-gsse` thermo.csv: new flag `few-loops` when the measuring sweeps ask for over 4 times the loops per sweep that
+  thermalization fixed (the run covers under a quarter of the string per sweep and may not be equilibrated).
+- `qmc-gsse` / `SseGeneral`: memory of a loop that the hang guard undoes. The undo record held one 16-byte entry per
+  vertex visit, up to loop_cap (4n + 100) entries (~3.5 GB for one runaway loop at n ~ 5900 operators, kept for the
+  rest of the run); it now holds at most n + 64 entries (each vertex's state before the loop, once), whatever the
+  loop's length. Same output at a fixed seed, byte for byte. `SseGeneral.undo_capacity` (new, read-only) reports it.
+- `qmc_suite.spinmodel.support_answer(model)` and `python -m qmc_suite.spinmodel support1 FILE` (new): the
+  `support/1` answer, per task (ground_state, spectrum, thermodynamics, dynamics, quench, classical_order) can or
+  cannot, the engine, the reasons and what an approximate answer gives up; a model refused as a whole (infinite bc)
+  is "cannot" for every task (docs/sse_general.md). `qmc_suite.commit()` (new): the commit the installation was
+  built from. `support()` and every other output unchanged.
+- `qmc-tfim`: further-neighbour Ising couplings on the pyrochlore, options `J2` (second neighbours, √3 r_nn, 12 per
+  site), `J3a` (third neighbours along a bond chain, site at the midpoint, 6 per site) and `J3b` (third neighbours
+  across a hexagon, 6 per site), all S^z S^z along the local axes, default 0. Each nonzero coupling adds its bond class
+  to thermo.csv (`EJ2`, `EJ3a`, `EJ3b`, per tetrahedron). Python: `pyrochlore_further_bonds(cluster, kind)` and
+  keyword arguments `J2`, `J3a`, `J3b` of `pyrochlore_rtfim` and `pyrochlore_rtfim_measure` (docs/sse_ising.md).
+  With the couplings 0 (or left out) the output is the same as before, byte for byte, and older run folders resume.
+- Every other engine and option (`qmc-sse`, `qmc-worm`, replica exchange, `qmc-tfim` without the new couplings):
+  same output at a fixed seed as 1.1.0, byte for byte.
+
 ## 1.1.0 (2026-12-04)
 - `qmc-gsse` / `SseGeneral` (new): directed-loop SSE for any spin model in a `spin_model/1` explicit-form file whose
   terms act on one or two sites, any spin S per site (mixed allowed), U(1) or not. Per-bond sign certificate and gauge

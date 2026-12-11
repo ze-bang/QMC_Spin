@@ -5,6 +5,7 @@ deterministic, resumable and refuses with the reason.
 
 Pass rule for QMC vs exact (as test_sse_xxz.py): over all points of one model chi^2 p >= 0.001 and no |z| > 4.5. Seeds
 are fixed, so the tests are deterministic."""
+import csv
 import json
 import os
 import subprocess
@@ -261,3 +262,69 @@ def test_program_refuses_with_the_reason(tmp_path, qmc_gsse):
     assert "sign-free under gauge: pi rotation about the local z axis on 8 of 16 sites" in r.stdout
     with pytest.raises(RuntimeError, match="frustrated"):
         smf.run_gsse(sm.examples.load("kagome_heisenberg"), tmp_path / "k", T=[1.0], sweeps=10, therm=10)
+
+
+def test_loop_count_recovers_after_long_loops():
+    """Loops per sweep after very long loops early in thermalization. 12-site transverse-field Ising ring at the critical
+    field (H = -sum S^z S^z - 0.5 sum S^x), T = 0.005, from randomize(), the hang guard lowered to 100 (4n + 100) visits
+    so that runaway loops are cheap; seeds 1-8, 400 sweeps each. At least 3 seeds make a loop phase of more than
+    50 x 2n visits in the first 20 sweeps (undone by the hang guard or closed). Every seed keeps >= 10 loops per sweep
+    after sweep 20 and ends with >= 50. Earlier builds set 1 loop per sweep after such a phase and kept it: seeds 2, 3
+    and 5 still had 1 or 2 after 400 sweeps."""
+    tab = tables(ring(12, 0.5, J=(0.0, 0.0, -1.0), h=(-0.5, 0.0, 0.0)))
+    events = 0
+    for seed in range(1, 9):
+        s = q.SseGeneral(tab, 200.0)
+        r = q.Rng(seed, 0)
+        s.randomize(r)
+        s.loop_cap = 100.0
+        big, nl = 0.0, []
+        for k in range(400):
+            v0 = s.stats()[2]
+            s.sweep(r)
+            if k < 20:
+                big = max(big, (s.stats()[2] - v0) / (2.0 * max(s.n, 1)))
+            nl.append(s.nloops)
+        events += big > 50
+        assert min(nl[20:]) >= 10 and nl[-1] >= 50, (seed, min(nl[20:]), nl[-1])
+    assert events >= 3
+
+
+def test_undo_record_bounded_by_string_length():
+    """The hang guard's undo record of a loop holds at most n + 64 entries (capacity <= 2 (n + 64), n the longest string
+    so far) however long the loop runs. 12-site transverse-field Ising ring at the critical field, T = 0.005, from
+    randomize(), the hang guard lowered to 10 (4n + 100) visits; seeds 1-8, 40 sweeps. In at least 2 seeds the hang
+    guard undoes a loop (one of > ~38 n visits), and every undone loop restores a consistent configuration (check()).
+    Earlier builds kept one 16-byte entry per visit, up to loop_cap (4n + 100) entries: ~3.5 GB for one runaway loop at
+    n ~ 5900 with the default loop_cap 1e4."""
+    tab = tables(ring(12, 0.5, J=(0.0, 0.0, -1.0), h=(-0.5, 0.0, 0.0)))
+    undone = 0
+    for seed in range(1, 9):
+        s = q.SseGeneral(tab, 200.0)
+        r = q.Rng(seed, 0)
+        s.randomize(r)
+        s.loop_cap = 10.0
+        nmax = 0
+        for k in range(40):
+            s.sweep(r)
+            nmax = max(nmax, s.n)
+            assert s.undo_capacity <= 2 * (nmax + 64), (seed, k, s.undo_capacity, nmax)
+            assert s.check() == "", (seed, k, s.check())
+        undone += s.stats()[4] > 0
+    assert undone >= 2, undone
+
+
+def test_program_flags_few_loops(tmp_path, qmc_gsse):
+    """thermo.csv flags few-loops when the measuring sweeps ask for over 4 times the loops per sweep that thermalization
+    fixed: with therm=0 the run keeps 1 loop per sweep on a string of ~600 operators; with therm=1000 it does not."""
+    mpath = tmp_path / "tfim12.json"
+    smf.write_explicit(ring(12, 0.5, J=(0.0, 0.0, -1.0), h=(-0.5, 0.0, 0.0)), mpath)
+    flags = {}
+    for therm in (0, 1000):
+        out = tmp_path / f"t{therm}"
+        _run(qmc_gsse, [f"model={mpath}", "T=0.05", "sweeps=2000", f"therm={therm}", "bin=50", "seed=2", f"out={out}"])
+        row = list(csv.DictReader((out / "thermo.csv").open()))[0]
+        loops = list(csv.DictReader((out / "loops.csv").open()))[0]
+        flags[therm] = (row["flags"].split(";"), int(loops["nloops"]))
+    assert "few-loops" in flags[0][0] and flags[0][1] == 1, flags
+    assert "few-loops" not in flags[1000][0] and flags[1000][1] > 4, flags

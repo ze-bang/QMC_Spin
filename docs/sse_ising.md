@@ -17,6 +17,27 @@ n·z = 1, −1/3, −1/3, −1/3. Random transverse fields: `draw_disorder(spec,
 (half-Lorentzian with cut-off, Gaussian, box, delta), stream `Rng(disorder_seed, realization)`, identical in C++ and
 Python; `qmc tfim-average` averages runs over realizations (quoted error = realization scatter).
 
+Further-neighbour Ising couplings (pyrochlore only; options `J2`, `J3a`, `J3b` of `qmc-tfim`, default 0), all
+S^z_i S^z_j along the local axes, added to H as Σ over each bond class:
+
+| coupling | bonds (r_nn = nearest-neighbour distance) | per site |
+|---|---|---|
+| `J2` | shell 2, distance √3 r_nn, partners on the other three sublattices (4 on each) | 12 |
+| `J3a` | shell 3, distance 2 r_nn, a site at the midpoint: straight on along a chain of bonds | 6 |
+| `J3b` | shell 3, distance 2 r_nn, no site at the midpoint: across a hexagon | 6 |
+
+Shell-3 partners are on the site's own sublattice. Bonds come from `pyrochlore_further_bonds(cluster, kind)`, each
+(pair, periodic image) once like `Cluster.bonds`: on the 16-site cube (`pyrochlore:L=1`) a partner can be the same
+site by two images, so a pair then carries the coupling once per image, and every J3a pair is also a J3b pair, with two
+images in each class (EJ3b/J3b = EJ3a/J3a there: only J3a + J3b matters on that cluster); from L = 2
+up every bond is a distinct pair. `pyrochlore_rtfim(..., J2=, J3a=, J3b=)` adds a zz term per nonzero coupling, and
+`pyrochlore_rtfim_measure(cluster, field, J2=, J3a=, J3b=)` (same values) adds the bond classes `J2`, `J3a`, `J3b`, so
+thermo.csv gains `EJ2`, `EJ3a`, `EJ3b` (per tetrahedron, like Eapex and Ekag). Each further bond is its own two-site
+plaquette; a coupling that is 0 adds no term, no class and no plaquette, so such runs are the same as without the
+option. With all Δ_i = 0 the run is classical Ising Monte Carlo (line updates flip whole world lines). Hand counts
+per site: all-in-all-out E/N = ¾ (Jzz + 2 J2 + J3a + J3b); the q = 0 two-in-two-out state (sublattices 0, 1 up, 2, 3
+down) E/N = −Jzz/4 − J2/2 + ¾ (J3a + J3b).
+
 ## Representation and updates
 - Operators: diagonal plaquettes p (default: the pyrochlore tetrahedra; elsewhere one per zz bond) with weight
   W_p(σ) = C_p − E_p(σ), where E_p holds the zz bonds inside p and an equal share of each hz term of its sites and

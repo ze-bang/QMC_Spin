@@ -1,9 +1,12 @@
 // qmc-tfim: SSE quantum Monte Carlo of (random-)transverse-field Ising models, with replica exchange in temperature.
 // Pyrochlore model (energies in any unit, e.g. K with k_B = 1):
 //   H = Jzz sum_<ij> S^z_i S^z_j - h sum_i (n.z_i) S^z_i - sum_i Delta_i S^x_i,   n = field/|field|
+//       [+ J2, J3a, J3b sum S^z_i S^z_j over further-neighbour bonds, all along the local axes: J2 = shell 2
+//        (sqrt 3 r_nn, 12 per site), J3a = shell 3 (2 r_nn) with a site at the midpoint (along a bond chain, 6 per
+//        site), J3b = shell 3 across a hexagon (6 per site); bond classes EJ2, EJ3a, EJ3b in thermo.csv]
 // Other lattices: zz on shell-1 bonds, field -h sum S^z_i, same transverse term.
 //
-//   qmc-tfim cluster=pyrochlore:L=2 Jzz=1 h=0 field=1,1,1 dist=halflorentz W=1 cutoff=10 disorder_seed=1
+//   qmc-tfim cluster=pyrochlore:L=2 Jzz=1 [J2=0 J3a=0 J3b=0] h=0 field=1,1,1 dist=halflorentz W=1 cutoff=10 disorder_seed=1
 //            realization=0 T=0.1,0.2,0.5 (or Tmin=0.05 Tmax=1 nT=16, geometric) sweeps=10000 therm=2000 bin=20
 //            seed=1 stream=0 out=runs/x [pt=1] [anneal=0] [plaq=tet|bond] [eps=0] [tet_pairs=1] [threads=1] [ckpt_every=10]
 //            [stop_after=<steps>] [resume=1] [allow_dirty=1] [delta_file=<one Delta per line>]
@@ -62,6 +65,9 @@ int main(int argc, char** argv) {
         {"config", "", "flat TOML file with any of these keys (the command line overrides it)"},
         {"cluster", "pyrochlore:L=1", "lattice and size: pyrochlore:L=2, chain:L=32, square:L=8, <lattice>:M=..."},
         {"Jzz", "1", "S^z S^z coupling on nearest-neighbour bonds (energy unit of the run, e.g. K)"},
+        {"J2", "0", "pyrochlore: S^z S^z coupling of second neighbours (distance sqrt(3) r_nn, 12 per site)"},
+        {"J3a", "0", "pyrochlore: S^z S^z coupling of third neighbours along a bond chain (2 r_nn, site at the midpoint, 6 per site)"},
+        {"J3b", "0", "pyrochlore: S^z S^z coupling of third neighbours across a hexagon (2 r_nn, no site at the midpoint, 6 per site)"},
         {"h", "0", "longitudinal field: -h sum (n.z_i) S^z_i on the pyrochlore (local z axes), -h sum S^z elsewhere"},
         {"field", "1,1,1", "pyrochlore: field direction n (cubic axes)"},
         {"dist", "delta", "transverse fields Delta_i: delta (value) | halflorentz (W, cutoff) | gauss (mean, sigma) | box (lo, hi)"},
@@ -109,6 +115,9 @@ int main(int argc, char** argv) {
         const Cluster cl = Cluster::named(a["cluster"]);
         const int N = cl.n;
         const double Jzz = std::stod(a["Jzz"]), h = std::stod(a["h"]);
+        const double J2 = std::stod(a["J2"]), J3a = std::stod(a["J3a"]), J3b = std::stod(a["J3b"]);
+        if (!cl.is_pyrochlore() && (J2 != 0 || J3a != 0 || J3b != 0))
+            throw std::runtime_error("J2, J3a, J3b: pyrochlore clusters only");
         const auto fv = parse_list(a["field"]);
         if (fv.size() != 3) throw std::runtime_error("field=x,y,z");
         const std::array<double, 3> field{fv[0], fv[1], fv[2]};
@@ -146,8 +155,8 @@ int main(int argc, char** argv) {
         IsingMeasure meas;
         std::vector<std::vector<int>> plaqs;
         if (cl.is_pyrochlore()) {
-            model = pyrochlore_rtfim(cl, Jzz, h, field, delta);
-            meas = pyrochlore_rtfim_measure(cl, field);
+            model = pyrochlore_rtfim(cl, Jzz, h, field, delta, J2, J3a, J3b);
+            meas = pyrochlore_rtfim_measure(cl, field, J2, J3a, J3b);
             if (a["plaq"] == "tet") for (const auto& t : cl.tets) plaqs.push_back({t[0], t[1], t[2], t[3]});
             else if (a["plaq"] != "bond") throw std::runtime_error("plaq=tet|bond");
         } else {
@@ -173,7 +182,7 @@ int main(int argc, char** argv) {
         std::string cfg;                                          // what a resume must match
         for (auto& [k, v] : a)
             if (k != "resume" && k != "stop_after" && k != "threads" && k != "allow_dirty" && k != "ckpt_every" &&
-                k != "config")
+                k != "config" && !((k == "J2" || k == "J3a" || k == "J3b") && std::stod(v) == 0))  // older runs resume
                 cfg += k + "=" + v + "\n";
         const uint64_t cfg_hash = Checkpoint::fnv(cfg + model.canonical());
 

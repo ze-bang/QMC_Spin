@@ -166,8 +166,16 @@ NB_MODULE(_core, m) {
         .def_rw("hi", &DisorderSpec::hi).def_rw("value", &DisorderSpec::value);
     m.def("draw_disorder", &draw_disorder, nb::arg("spec"), nb::arg("n"), nb::arg("disorder_seed"), nb::arg("realization"));
     m.def("pyrochlore_local_z", &pyrochlore_local_z);
-    m.def("pyrochlore_rtfim", &pyrochlore_rtfim, nb::arg("cluster"), nb::arg("Jzz"), nb::arg("h"), nb::arg("field"), nb::arg("delta"));
-    m.def("pyrochlore_rtfim_measure", &pyrochlore_rtfim_measure, nb::arg("cluster"), nb::arg("field"));
+    m.def("pyrochlore_rtfim", &pyrochlore_rtfim, nb::arg("cluster"), nb::arg("Jzz"), nb::arg("h"), nb::arg("field"), nb::arg("delta"),
+          nb::arg("J2") = 0.0, nb::arg("J3a") = 0.0, nb::arg("J3b") = 0.0);
+    m.def("pyrochlore_rtfim_measure", &pyrochlore_rtfim_measure, nb::arg("cluster"), nb::arg("field"), nb::arg("J2") = 0.0,
+          nb::arg("J3a") = 0.0, nb::arg("J3b") = 0.0);
+    // (pairs, displacements) of the "J2", "J3a" or "J3b" bonds, like Cluster.bonds
+    m.def("pyrochlore_further_bonds", [](const Cluster& c, const std::string& kind) {
+        std::vector<std::pair<int, int>> ij; std::vector<Vec3> d;
+        for (auto& b : pyrochlore_further_bonds(c, kind)) { ij.push_back({b.i, b.j}); d.push_back(b.d); }
+        return nb::make_tuple(ij, d);
+    }, nb::arg("cluster"), nb::arg("kind"));
 
 
     // Directed-loop SSE for U(1) XXZ models
@@ -397,6 +405,7 @@ NB_MODULE(_core, m) {
         .def_rw("beta", &SseGeneral::beta).def_rw("adapt", &SseGeneral::adapt).def_rw("nloops", &SseGeneral::nloops)
         .def_rw("loop_cap", &SseGeneral::loop_cap).def_ro("n", &SseGeneral::n).def_rw("q", &SseGeneral::q)
         .def_prop_ro("cutoff", [](const SseGeneral& s) { return s.ops.size(); })
+        .def_prop_ro("undo_capacity", &SseGeneral::undo_capacity)
         .def("randomize", &SseGeneral::randomize, nb::arg("rng"), nb::arg("cutoff") = 64)
         .def("sweep", &SseGeneral::sweep, nb::arg("rng"), nb::arg("allow_grow") = true)
         .def("measure", [](const SseGeneral& s) { std::vector<double> o; s.measure(o); return o; })

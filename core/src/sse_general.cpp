@@ -817,7 +817,38 @@ void SseGeneral::loop_update(Rng& r) {
     const int64_t nv = n;
     if (nv == 0) return;
     const uint64_t cap = uint64_t(loop_cap * double(4 * nv + 100));
-    uint64_t steps_phase = 0;
+    // The nloops adaptation sees the attempts made before a loop undone by the hang guard and their visits (`tried`,
+    // `kept`, and `kept_c` with each loop counted at most 2n), not the undone loop: it changed nothing, and its length
+    // is unknown (> cap). Counting its cap visits dropped nloops to 1 for thousands of sweeps after one runaway loop
+    // while the string was still filling, and a configuration that one loop per sweep cannot equilibrate kept making
+    // runaway loops (docs/sse_general.md, "Limits"). Long loops that do close are bounded by long_ratio (LoopAdapt).
+    uint64_t steps_phase = 0, kept = 0, kept_c = 0;
+    const uint64_t two_n = uint64_t(2 * nv);
+    int64_t tried = nloops;
+    // Undo record of a loop for the hang guard, (vertex, state before the visit): one entry per visit until it holds
+    // n + 64 entries; then it keeps only each vertex's first entry (its state before the loop) and records only vertices
+    // not yet recorded in this loop, so it never holds more than n + 64 entries however long the loop runs. Restoring the
+    // entries in reverse order gives the configuration before the loop either way (each vertex's first entry is applied
+    // last), and the random path does not depend on the record, so the output at a fixed seed is unchanged. One entry
+    // per visit held 16 bytes x up to loop_cap (4n + 100) visits: ~3.5 GB for one runaway loop at n ~ 5900.
+    const size_t undo_limit = size_t(nv) + 64;
+    bool once = false;
+    auto record = [&](int64_t v, int32_t s) {
+        if (!once) {
+            undo_.push_back({v, s});
+            if (undo_.size() < undo_limit) return;
+            if (undo_mark_.size() < vs_.size()) undo_mark_.resize(vs_.size(), 0);
+            ++undo_epoch_;
+            size_t w = 0;
+            for (const auto& u : undo_)
+                if (undo_mark_[u.first] != undo_epoch_) { undo_mark_[u.first] = undo_epoch_; undo_[w++] = u; }
+            undo_.resize(w);
+            once = true;
+        } else if (undo_mark_[v] != undo_epoch_) {
+            undo_mark_[v] = undo_epoch_;
+            undo_.push_back({v, s});
+        }
+    };
     for (int64_t k = 0; k < nloops; ++k) {
         const bool open = t.has_odd && r.below(2) == 1;
         int64_t j;
@@ -834,7 +865,8 @@ void SseGeneral::loop_update(Rng& r) {
             if (x2 == W2 - 1) { ++nostart; continue; }
             const int x = x2 >> 1, dx = x2 & 1;
             undo_.clear();
-            undo_.push_back({v, s});
+            once = false;
+            record(v, s);
             vs_[v] = s + (dx == 0 ? 1 : -1) * ty.stride[x];
             j = link_[4 * v + x];
             e = dx;
@@ -847,6 +879,7 @@ void SseGeneral::loop_update(Rng& r) {
             const int val = ty.leg_value(vs_[v], l) + (dir0 == 0 ? 1 : -1);
             if (val < 0 || val >= ty.ldim[l]) { ++nostart; continue; }
             undo_.clear();
+            once = false;
             j = 4 * v + l;
             e = dir0;
         }
@@ -864,7 +897,7 @@ void SseGeneral::loop_update(Rng& r) {
             const double u = r.uniform();
             int x2 = 0;
             while (x2 < W2 - 1 && u >= P[x2]) ++x2;
-            undo_.push_back({vv, s});
+            record(vv, s);
             ++steps;
             if (open && x2 == 2 * ty.nleg) {          // death: only the entrance leg changes
                 vs_[vv] = s + (e == 0 ? 1 : -1) * ty.stride[ll];
@@ -889,10 +922,13 @@ void SseGeneral::loop_update(Rng& r) {
         if (aborted) {
             for (auto it = undo_.rbegin(); it != undo_.rend(); ++it) vs_[it->first] = it->second;
             ++aborts;
+            tried = k;
             break;
         }
+        kept = steps_phase;
+        kept_c += std::min(steps, two_n);
     }
-    if (adapt) nloops = adapt_state.update(nloops, steps_phase, nloops, n);
+    if (adapt) nloops = adapt_state.update(nloops, kept, kept_c, tried, n, long_ratio);
 }
 
 void SseGeneral::write_back(Rng& r) {

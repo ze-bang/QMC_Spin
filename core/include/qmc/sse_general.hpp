@@ -153,7 +153,9 @@ public:
     int64_t nloops = 1;
     bool adapt = true;
     double loop_cap = 1e4;                    // a loop longer than loop_cap (4 n + 100) visits is undone (flag loop-aborts)
-    LoopAdapt adapt_state;
+    LoopAdapt adapt_state;                    // nloops adaptation; a loop undone by the hang guard is left out of it
+    double long_ratio = 4;                    // loops longer than 2n lower nloops at most this many times below what
+                                              // they would give counted at 2n visits each (LoopAdapt, second form)
     uint64_t grow_events = 0, loops = 0, loop_steps = 0, bounces = 0, aborts = 0, sweeps = 0, nostart = 0;
 
     void randomize(Rng& r, int64_t cutoff = 64);
@@ -162,6 +164,8 @@ public:
     std::string check() const;                       // structural self-test; empty = OK
     void reset_stats() { grow_events = loops = loop_steps = bounces = aborts = sweeps = nostart = 0; }
     void swap_config(SseGeneral& o) { q.swap(o.q); ops.swap(o.ops); std::swap(n, o.n); }
+    // entries the loop undo record can hold: at most 2 (n + 64), n the longest string so far (diagnostic)
+    size_t undo_capacity() const { return undo_.capacity(); }
 
 private:
     void diagonal(Rng& r);
@@ -173,7 +177,9 @@ private:
     std::vector<int32_t> vb_, vs_, vt_;       // per vertex: bond, state index, type
     std::vector<int64_t> vpos_;               // per vertex: slot in ops
     std::vector<int64_t> link_, first_, last_;
-    std::vector<std::pair<int64_t, int32_t>> undo_;
+    std::vector<std::pair<int64_t, int32_t>> undo_;   // one loop's (vertex, state before the visit), for the hang guard
+    std::vector<uint64_t> undo_mark_;         // per vertex: the compacted loop record (undo_epoch_) that holds it
+    uint64_t undo_epoch_ = 0;
     // Kubo and equal-time sums of the last write-back
     double sM_ = 0, sM2_ = 0, sMs_ = 0, sMs2_ = 0, M0_ = 0, Ms0_ = 0;
 };

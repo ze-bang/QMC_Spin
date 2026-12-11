@@ -487,7 +487,30 @@ static std::array<double, 3> unit(std::array<double, 3> f) {
     return {f[0] / l, f[1] / l, f[2] / l};
 }
 
-Model pyrochlore_rtfim(const Cluster& c, double Jzz, double h, std::array<double, 3> field, const std::vector<double>& delta) {
+std::vector<Bond> pyrochlore_further_bonds(const Cluster& c, const std::string& kind) {
+    if (!c.is_pyrochlore()) throw std::invalid_argument("pyrochlore_further_bonds needs a pyrochlore cluster");
+    if (kind == "J2") return c.bonds(2);
+    if (kind != "J3a" && kind != "J3b") throw std::invalid_argument("further-neighbour bonds: J2, J3a or J3b, not '" + kind + "'");
+    std::vector<std::vector<Vec3>> nn(4);              // nearest-neighbour displacements of each sublattice
+    for (const Bond& b : c.bonds(1)) {
+        nn[c.sub[b.i]].push_back(b.d);
+        nn[c.sub[b.j]].push_back({-b.d[0], -b.d[1], -b.d[2]});
+    }
+    const bool chain = kind == "J3a";
+    std::vector<Bond> out;
+    for (const Bond& b : c.bonds(3)) {
+        bool mid = false;                                // r_i + d/2 is a site: i, mid, j on one straight chain
+        for (const Vec3& e : nn[c.sub[b.i]])
+            mid = mid || std::abs(e[0] - b.d[0] / 2) + std::abs(e[1] - b.d[1] / 2) + std::abs(e[2] - b.d[2] / 2) < 1e-6;
+        if (mid == chain) out.push_back(b);
+    }
+    return out;
+}
+
+static const char* const kFurther[3] = {"J2", "J3a", "J3b"};
+
+Model pyrochlore_rtfim(const Cluster& c, double Jzz, double h, std::array<double, 3> field, const std::vector<double>& delta,
+                       double J2, double J3a, double J3b) {
     if (!c.is_pyrochlore()) throw std::invalid_argument("pyrochlore_rtfim needs a pyrochlore cluster");
     if ((int)delta.size() != c.n) throw std::invalid_argument("pyrochlore_rtfim: one Delta per site");
     const auto nh = unit(field);
@@ -497,6 +520,13 @@ Model pyrochlore_rtfim(const Cluster& c, double Jzz, double h, std::array<double
             for (int y = x + 1; y < 4; ++y) b.push_back({std::min(t[x], t[y]), std::max(t[x], t[y])});
     Model m(c.n);
     m.add("zz", b, std::vector<double>(b.size(), Jzz));
+    const double Jf[3] = {J2, J3a, J3b};
+    for (int k = 0; k < 3; ++k) {
+        if (Jf[k] == 0) continue;
+        std::vector<std::vector<int>> fb;
+        for (const Bond& x : pyrochlore_further_bonds(c, kFurther[k])) fb.push_back({x.i, x.j});
+        m.add("zz", fb, std::vector<double>(fb.size(), Jf[k]));
+    }
     std::vector<std::vector<int>> s;
     std::vector<double> hz, hx;
     for (int i = 0; i < c.n; ++i) {
@@ -513,7 +543,7 @@ Model pyrochlore_rtfim(const Cluster& c, double Jzz, double h, std::array<double
     return m;
 }
 
-IsingMeasure pyrochlore_rtfim_measure(const Cluster& c, std::array<double, 3> field) {
+IsingMeasure pyrochlore_rtfim_measure(const Cluster& c, std::array<double, 3> field, double J2, double J3a, double J3b) {
     IsingMeasure ms;
     const auto nh = unit(field);
     for (int i = 0; i < c.n; ++i) {
@@ -527,6 +557,12 @@ IsingMeasure pyrochlore_rtfim_measure(const Cluster& c, std::array<double, 3> fi
         for (int x = 0; x < 4; ++x)
             for (int y = x + 1; y < 4; ++y) ms.zzclass.push_back((c.sub[t[x]] == 0 || c.sub[t[y]] == 0) ? 0 : 1);
     ms.class_names = {"apex", "kag"};
+    const double Jf[3] = {J2, J3a, J3b};
+    for (int k = 0; k < 3; ++k) {                       // same order and bonds as pyrochlore_rtfim's further terms
+        if (Jf[k] == 0) continue;
+        ms.zzclass.insert(ms.zzclass.end(), pyrochlore_further_bonds(c, kFurther[k]).size(), (int)ms.class_names.size());
+        ms.class_names.push_back(kFurther[k]);
+    }
     ms.cnorm = c.n / 2.0;
     return ms;
 }

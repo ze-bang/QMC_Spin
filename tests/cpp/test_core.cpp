@@ -255,6 +255,59 @@ static void test_loop_adapt() {
     {
         LoopAdapt la;
         CHECK(la.update(9, 0, 0, n) == 9 && la.update(9, 100, 3, 0) == 9 && la.sweeps == 0);
+        CHECK(la.update(9, 0, 0, 0, n, 4.0) == 9 && la.update(9, 100, 100, 3, 0, 4.0) == 9 && la.sweeps == 0);
+    }
+    // second form (SseGeneral) with no loop longer than 2n (steps_capped = steps): the first form's nloops, sweep for
+    // sweep
+    {
+        Rng r(11, 0);
+        LoopAdapt a, b;
+        int64_t Ka = 1, Kb = 1;
+        bool same = true;
+        for (int s = 0; s < 2000; ++s) {
+            uint64_t v = 0;
+            for (int64_t i = 0; i < Ka; ++i) v += 1 + r.below(uint64_t(2 * n));
+            Ka = a.update(Ka, v, Ka, n);
+            Kb = b.update(Kb, v, v, Kb, n, 4.0);
+            same = same && Ka == Kb;
+        }
+        CHECK(same && a.visits == b.visits && b.capped == b.visits);
+    }
+    // qmc-gsse's failing sequence: 12-site transverse-field Ising ring at the critical field, T = 0.005, the run with
+    // master seed 12. Adapting sweeps as recorded (nloops, visits, loops tried, n; at sweep 8 a loop undone by the hang
+    // guard is left out, as SseGeneral passes it), then at sweep 9 one loop of 16189237 visits among 255 tries that made
+    // 67639 other visits on n = 5086. After it, typical sweeps: n = 5200, 23 visits per try. The first form drops to 1
+    // loop per sweep and stays there for tens of sweeps; the engine then still had a configuration that one loop per
+    // sweep could not equilibrate, which kept making such loops, and nloops stayed at 1 through thermalization. The
+    // second form (long_ratio 4) drops to about 10 and is back near the 2n / 23 = 452 of the typical loops.
+    {
+        struct Sw { int64_t K; uint64_t v; int64_t tried, n; };
+        const std::vector<Sw> rec = {{1, 8, 1, 54},      {3, 0, 3, 228},     {3, 0, 3, 528},       {3, 1, 3, 1009},
+                                     {7, 1, 7, 1697},    {15, 8, 15, 2576},  {31, 88, 31, 3552},   {63, 1638, 63, 4259},
+                                     {127, 1245, 45, 4818}};
+        LoopAdapt a, b;
+        for (const Sw& w : rec) { a.update(w.K, w.v, w.tried, w.n); b.update(w.K, w.v, w.v, w.tried, w.n, 4.0); }
+        CHECK(a.sweeps == 7 && b.sweeps == 7 && a.visits == b.visits);
+        const int64_t n9 = 5086;
+        int64_t Ka = a.update(255, 16256876, 255, n9);
+        int64_t Kb = b.update(255, 16256876, 67639 + 2 * n9, 255, n9, 4.0);
+        std::printf("loop adaptation, qmc-gsse failing sequence: after the long loop first form %lld, second form %lld\n",
+                    (long long)Ka, (long long)Kb);
+        CHECK(Ka == 1);
+        CHECK(Kb >= 5 && Kb <= 20);
+        int64_t maxa = Ka, Kb40 = 0;
+        std::string pa, pb;
+        for (int s = 1; s <= 120; ++s) {
+            Ka = a.update(Ka, uint64_t(23 * Ka), Ka, 5200);
+            Kb = b.update(Kb, uint64_t(23 * Kb), uint64_t(23 * Kb), Kb, 5200, 4.0);
+            if (s <= 40) maxa = std::max(maxa, Ka);
+            if (s == 40) Kb40 = Kb;
+            if (s % 10 == 0) { pa += " " + std::to_string(Ka); pb += " " + std::to_string(Kb); }
+        }
+        std::printf("  every 10th sweep after it: first form%s; second form%s\n", pa.c_str(), pb.c_str());
+        CHECK(maxa <= 3);
+        CHECK(Kb40 >= 50);
+        CHECK(Kb >= 300 && Kb <= 460);
     }
 }
 

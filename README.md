@@ -9,7 +9,7 @@ provenance layer, and one error analysis:
 | Engine | Program / Python | Models | Main observables | Checked against |
 |---|---|---|---|---|
 | Directed-loop stochastic series expansion (SSE) | `qmc-sse`, `run_sse`, `SseXxz` | U(1) XXZ: S^zS^z, hopping (S⁺S⁻ + h.c.), longitudinal field, on any lattice after a sign gauge | E, C, uniform and staggered susceptibilities, stiffness, S^z correlations, transverse Green's functions | Bethe ansatz, free fermions, exact diagonalization, the square-lattice ground-state energy (Sandvik 1997) |
-| SSE for transverse-field Ising models | `qmc-tfim`, `run_tfim`, `SseIsing` | S^zS^z, longitudinal and (random) transverse fields; any signs | E, C, M, dM/dT, bond energies, ⟨S^z⟩, ⟨S^x⟩ per sublattice | Jordan–Wigner, free spins, exact diagonalization, ice-state counts |
+| SSE for transverse-field Ising models | `qmc-tfim`, `run_tfim`, `SseIsing` | S^zS^z, longitudinal and (random) transverse fields; any signs; pyrochlore further-neighbour J2, J3a, J3b | E, C, M, dM/dT, bond energies, ⟨S^z⟩, ⟨S^x⟩ per sublattice | Jordan–Wigner, free spins, exact diagonalization, ice-state counts |
 | Continuous-time worm | `qmc-worm`, `run_worm`, `Worm` | XXZ plus a uniform or per-site random transverse field (single-spin flips); pyrochlore hexagon ring-flip moves; pyrochlore field along any direction in local frames (`field=`) | E, C, ⟨S^x⟩, Green's functions per sublattice pair; with `field=`: projected M, dM/dT, χ, ⟨S^z⟩ per sublattice | Jordan–Wigner, free fermions, exact diagonalization, `qmc-tfim` |
 | General directed-loop SSE | `qmc-gsse`, `SseGeneral`, `qmc_suite.spinmodel` (`run_gsse`) | any `spin_model/1` file whose terms act on one or two sites, any spin S per site (mixed allowed), U(1) or not, sign-free after a rotation by π about the local z axis of some sites; every other model is refused with the reason | E, C, M, uniform and staggered susceptibilities, energies of total-S^z sectors (gaps) | exact diagonalization (seven sign-free spin_model examples with spin 1/2, 1, 3/2 and mixed spins), the spin-1 chain ground-state energy and Haldane gap (White and Huse 1993), the spin-1/2 (Sandvik 1997) and spin-1 (series expansion, Zheng, Oitmaa and Hamer 1991) square-lattice ground-state energies |
 | Replica exchange in temperature | `pt=1` in `qmc-sse`, `qmc-worm`, `qmc-tfim` | — | swap rates, round trips, flow | exact diagonalization (worm, SSE); predicted SSE swap rates |
@@ -78,6 +78,18 @@ some sites removes the sign problem; anything else is refused with the reason (d
     python -m qmc_suite.spinmodel explicit model.json > model.x.json # the explicit form qmc-gsse reads
     qmc-gsse model=model.x.json T=0.5,1 sweeps=100000 therm=10000 seed=1 out=runs/x
 
+## Asking before running
+Before starting a run, ask which tasks QMC_Spin can do on a model file, with which engine, and why not where it
+cannot. Nothing is simulated:
+
+    python -m qmc_suite.spinmodel support1 model.json    # JSON: per task can, engine, reasons, approximation
+    python -m qmc_suite.spinmodel support model.json     # per engine: which one claims the model, why the others refuse
+
+In Python: `qmc_suite.spinmodel.support_answer(model)`. The answer covers six tasks (ground state, spectrum,
+thermodynamics, dynamics, quench, classical order) in the `support/1` format shared by spin-model codes, which the
+Spin_Suite planner reads; it names the version and commit of this installation (`qmc_suite.commit()`).
+docs/sse_general.md lists what each answer means.
+
 ## Limits
 - **Sign problem.** Only models that are sign-free after a gauge are accepted: ferromagnetic hopping or
   antiferromagnetic hopping on bipartite lattices (the SSE and the worm); any transverse-field Ising model; with
@@ -97,7 +109,8 @@ some sites removes the sign problem; anything else is refused with the reason (d
 ## Documentation
 - `docs/conventions.md`: spins, terms, lattices, observables (every engine uses these).
 - `docs/sse_xxz.md`, `docs/sse_ising.md`, `docs/worm.md`: methods, estimators, settings and known limits.
-- `docs/sse_general.md`: `qmc-gsse` and spin_model files (any S, any one- or two-site terms; refusals).
+- `docs/sse_general.md`: `qmc-gsse` and spin_model files (any S, any one- or two-site terms; refusals; the
+  `support/1` answer).
 - `docs/parallel.md`: threads, `qmc batch`, clusters, Python threads.
 - `docs/validation.md`: what is checked against what, and how to re-run it.
 - `benchmarks/`: timing of every engine (`bench.py`, `RESULTS.md`).

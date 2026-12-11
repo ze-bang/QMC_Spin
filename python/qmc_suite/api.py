@@ -144,8 +144,9 @@ def run_worm(out, *, model: str = "pyrochlore", cluster: str = "pyrochlore:L=1",
 def run_tfim(out, *, cluster: str = "pyrochlore:L=1", T=None, sweeps: int = 10000, therm: int = 2000, seed: int = 1,
              **options) -> Result:
     """SSE for transverse-field Ising models (qmc-tfim): H = Jzz sum S^z S^z - h sum (n.z_i) S^z_i - sum Delta_i S^x_i
-    with Delta_i fixed (dist=delta, value=...) or random (dist=halflorentz, box, ...). Returns E, C, M, dMdT, ... with
-    error bars (see `qmc-tfim --help` and docs/sse_ising.md)."""
+    with Delta_i fixed (dist=delta, value=...) or random (dist=halflorentz, box, ...); on the pyrochlore optionally
+    further-neighbour S^z S^z couplings J2, J3a, J3b. Returns E, C, M, dMdT, ... with error bars (see
+    `qmc-tfim --help` and docs/sse_ising.md)."""
     return run_program("qmc-tfim", out, **_drop_none(dict(cluster=cluster, T=T, sweeps=sweeps, therm=therm, seed=seed,
                                                           **options)))
 

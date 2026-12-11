@@ -5,6 +5,7 @@
     m = smf.load("model.json")                     # lattice or explicit form -> spin_model.Model (any S)
     smf.certificate(m)                             # spin_model's QMC sign certificate + what qmc-gsse needs per bond
     smf.support(m)                                 # which engine claims the model, and why the others refuse it
+    smf.support_answer(m)                          # the same per task, as a support/1 document (see below)
     smf.write_explicit(m, "explicit.json")         # the file qmc-gsse reads (spin_model hash in its meta)
     res = smf.run_gsse(m, T=[0.5, 1.0], sweeps=10**5, out="runs/x")    # qmc-gsse on it (qmc_suite.api)
 
@@ -18,8 +19,10 @@ Engines (`support()`): ``qmc-gsse`` (general directed-loop SSE: any terms on one
 rotation about local z on some sites) is the engine for spin_model files. ``qmc-sse`` (stage 2) claims the U(1)
 spin-1/2 XXZ subset when the file maps onto its term kinds; ``gfmc``, where the installation has ``qmc_suite.gfmc``,
 takes any spin-1/2 file that maps onto zz, hz, hop, hx and loop terms (exact when sign-free, a fixed-node upper bound
-with a node guide otherwise). Everything else is refused with the reason. Command line:
-``python -m qmc_suite.spinmodel explicit|certificate|support|lattice ...``.
+with a node guide otherwise). Everything else is refused with the reason. ``support_answer()`` gives the same verdicts
+per task (ground_state, spectrum, thermodynamics, dynamics, quench, classical_order) in the ``support/1`` format that
+spin-model codes share: for each task can or cannot, the engine, the reasons and what an approximate answer gives up.
+Command line: ``python -m qmc_suite.spinmodel explicit|certificate|support|support1|lattice ...``.
 
 Where spin_model comes from: an installed ``spin_model`` package (``pip install`` of this package installs it at a
 pinned commit), else $SPIN_MODEL_SRC (a spin_model clone), else a copy in ``vendor/spin_model`` if the source tree has
@@ -101,14 +104,19 @@ def write_explicit(src, path, cluster=None) -> str:
 # ---- sign certificate and support -----------------------------------------------------------------------------------
 def engine_check(src, cluster=None, eps=-1.0) -> dict:
     """What qmc-gsse makes of the model: {claims, reason, gauge, gauge_text, u1, n_bonds, n_types, engine_hash}."""
+    return _engine_tables(src, cluster, eps)[0]
+
+
+def _engine_tables(src, cluster=None, eps=-1.0):
+    """(engine_check's dict, the solved GsseTables or None when qmc-gsse refuses)."""
     from . import _core
     doc = explicit_document(src, cluster)
     try:
         t = _core.GsseTables(_core.read_spin_model(json.dumps(doc)), eps)
     except _core.GsseRefusal as e:
-        return {"claims": False, "reason": str(e)}
-    return {"claims": True, "reason": "", "gauge": list(t.gauge), "gauge_text": t.gauge_text, "u1": bool(t.u1),
-            "n_bonds": len(t.bonds), "n_types": int(t.n_types), "engine_hash": t.hash()}
+        return {"claims": False, "reason": str(e)}, None
+    return ({"claims": True, "reason": "", "gauge": list(t.gauge), "gauge_text": t.gauge_text, "u1": bool(t.u1),
+             "n_bonds": len(t.bonds), "n_types": int(t.n_types), "engine_hash": t.hash()}, t)
 
 
 def certificate(src, cluster=None) -> dict:
@@ -127,9 +135,14 @@ def certificate(src, cluster=None) -> dict:
 
 def support(src, cluster=None) -> dict:
     """Which qmc_suite engine claims the model, and why each other one refuses it (never silence)."""
-    m = load(src, cluster)
+    return _support(load(src, cluster))[0]
+
+
+def _support(m):
+    """(support()'s dict, qmc-gsse's solved tables or None, the qmc_suite Model or None) of a spin_model.Model."""
     out = {"name": m.name, "spin_model_hash": m.hash, "N": m.N, "S": sorted(set(m.S))}
-    e = engine_check(m)
+    e, tables = _engine_tables(m)
+    qm = None
     has_gfmc = importlib.util.find_spec(f"{__package__}.gfmc") is not None   # not in every distribution of qmc_suite
     out["qmc-gsse"] = {"claims": e["claims"], "reason": e["reason"] or "terms on one or two sites, sign-free under " +
                        e.get("gauge_text", "")}
@@ -151,7 +164,100 @@ def support(src, cluster=None) -> dict:
         out["qmc-sse"] = {"claims": False, "reason": str(err)}
         if has_gfmc:
             out["gfmc"] = {"claims": False, "reason": str(err)}
-    return out
+    return out, tables, qm
+
+
+# ---- support/1: the same answer per task, in the format shared by spin-model codes ------------------------------------
+SUPPORT_SCHEMA = "support/1"
+TASKS = ("ground_state", "spectrum", "thermodynamics", "dynamics", "quench", "classical_order")
+# task -> engines that compute it, in order of preference (ground_state: see support_answer)
+TASK_ENGINES = {"ground_state": ("gfmc", "qmc-gsse", "qmc-sse"), "spectrum": ("qmc-gsse",),
+                "thermodynamics": ("qmc-gsse", "qmc-sse")}
+NO_ENGINE = {
+    "dynamics": "qmc_suite has no real-frequency dynamics: its engines sample in imaginary time and it does no "
+                "analytic continuation",
+    "quench": "qmc_suite has no real-time evolution",
+    "classical_order": "qmc_suite samples quantum spins; it has no classical (vector-spin) Monte Carlo",
+}
+APPROX_LOW_T = ("ground state as the low-temperature limit of finite-temperature sampling (the temperature must lie "
+                "below the finite-size gap)")
+APPROX_FIXED_NODE = ("fixed-node upper bound on the ground-state energy (spin_model's sign certificate finds no pi "
+                     "rotation that removes the sign problem; GFMC needs a node guide)")
+APPROX_SECTORS = ("lowest energy of each total-S^z sector only, as the low-temperature limit of qmc-gsse's sector "
+                  "energies (option sectors=); no momentum or point-group sectors and no higher levels in a sector")
+GFMC_DIAGONAL = "model has no off-diagonal terms: nothing for GFMC to project"   # gfmc.models.Problem's refusal
+
+
+def support_answer(src, cluster=None) -> dict:
+    """The support/1 answer for a model: for each of the six tasks (ground_state, spectrum, thermodynamics, dynamics,
+    quench, classical_order) {can, engine, cost, reasons, [approximation], [engines]}, plus schema, code, version,
+    commit (qmc_suite.commit()), model_hash (the spin_model hash), spin_model_version and answered_by = "native".
+
+    ``engines`` of a task holds the verdict {can, reason} of each engine that computes it. Each is support()'s verdict,
+    except two that belong to one task only: for ``spectrum``, qmc-gsse needs a conserved total S^z (its sector
+    energies; the reason is GsseTables.set_sectors' refusal), and for ``ground_state``, gfmc needs an off-diagonal term.
+    - ground_state: gfmc when spin_model's sign certificate finds the model sign-free (exact, once the certificate's
+      gauge is set on the model), else qmc-gsse or qmc-sse (the low-temperature limit), else gfmc (fixed-node bound);
+    - thermodynamics: qmc-gsse, else qmc-sse;
+    - spectrum: qmc-gsse's sector energies (the lowest level of each total-S^z sector);
+    - dynamics, quench, classical_order: no engine (NO_ENGINE gives the reason).
+    A model that qmc_suite refuses as a whole (bc infinite, or any other ValueError of support()) is "cannot" for every
+    task, with that reason. ``cost`` is null: qmc_suite has no cost model per model file. A file that spin_model cannot
+    load raises its error (there is no model hash to answer for)."""
+    from . import __version__, commit
+    m = load(src, cluster)
+    s = sm()
+    doc = {"schema": SUPPORT_SCHEMA, "code": "qmc_suite", "version": __version__, "commit": commit(),
+           "model_hash": m.hash, "spin_model_version": str(getattr(s, "__version__", "unknown")),
+           "answered_by": "native", "tasks": {}}
+    tasks = doc["tasks"]
+
+    def cannot(reasons, engines=None):
+        t = {"can": False, "engine": None, "cost": None, "reasons": list(reasons)}
+        if engines:
+            t["engines"] = engines
+        return t
+
+    try:
+        nat, tables, qm = _support(m)
+    except ValueError as err:                       # the model as a whole (e.g. bc infinite)
+        for t in TASKS:
+            tasks[t] = cannot([NO_ENGINE[t] if t in NO_ENGINE else f"qmc_suite: {err}"])
+        return doc
+    ev = {k: {"can": bool(v["claims"]), "reason": str(v["reason"])} for k, v in nat.items()
+          if isinstance(v, dict) and "claims" in v}
+    gs_gfmc = ev.get("gfmc")
+    if gs_gfmc and gs_gfmc["can"] and not any(k in ("hop", "hx", "loop") for k, _, _ in qm.terms):
+        gs_gfmc = {"can": False, "reason": GFMC_DIAGONAL}
+    sign_free = bool(gs_gfmc and gs_gfmc["can"] and s.sign_certificate(m)["sign_free"])
+    for t in TASKS:
+        if t in NO_ENGINE:
+            tasks[t] = cannot([NO_ENGINE[t]])
+            continue
+        mine = {e: dict(ev[e]) for e in TASK_ENGINES[t] if e in ev}
+        if t == "ground_state" and "gfmc" in mine:
+            mine["gfmc"] = dict(gs_gfmc)
+        if t == "spectrum" and mine.get("qmc-gsse", {}).get("can"):
+            try:
+                tables.set_sectors([0.0])               # the run-time check of sectors= (U(1) models only)
+            except ValueError as err:
+                mine["qmc-gsse"] = {"can": False, "reason": str(err)}
+        order = list(TASK_ENGINES[t])
+        if t == "ground_state" and not sign_free:       # GFMC is exact only when sign-free: the SSEs first then
+            order = [e for e in order if e != "gfmc"] + ["gfmc"]
+        claiming = [e for e in order if e in mine and mine[e]["can"]]
+        if not claiming:
+            tasks[t] = cannot([f"{e}: {v['reason']}" for e, v in mine.items()], mine)
+            continue
+        e = claiming[0]
+        task = {"can": True, "engine": e, "cost": None, "reasons": []}
+        if t == "ground_state" and (e != "gfmc" or not sign_free):
+            task["approximation"] = APPROX_LOW_T if e != "gfmc" else APPROX_FIXED_NODE
+        elif t == "spectrum":
+            task["approximation"] = APPROX_SECTORS
+        task["engines"] = mine
+        tasks[t] = task
+    return doc
 
 
 # ---- qmc_suite Model <-> spin_model document ---------------------------------------------------------------------------
@@ -472,7 +578,8 @@ def main(argv=None):
                                  description="qmc_suite and spin_model/1 files (stage S7)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for c, h in (("explicit", "write the explicit form qmc-gsse reads (stdout)"),
-                 ("certificate", "QMC sign certificate (JSON)"), ("support", "which engine claims the model (JSON)")):
+                 ("certificate", "QMC sign certificate (JSON)"), ("support", "which engine claims the model (JSON)"),
+                 ("support1", "the support/1 answer: which tasks qmc_suite can run on the model (JSON)")):
         p = sub.add_parser(c, help=h)
         p.add_argument("file", help="spin_model/1 file (lattice or explicit form), or an example name with --example")
         p.add_argument("--cluster", default=None, help="JSON cluster replacing a lattice-form cluster")
@@ -489,6 +596,8 @@ def main(argv=None):
         print(json.dumps(explicit_document(src, cl), indent=1))
     elif a.cmd == "certificate":
         print(json.dumps(certificate(src, cl), indent=1, default=str))
+    elif a.cmd == "support1":
+        print(json.dumps(support_answer(src, cl), indent=1))
     else:
         print(json.dumps(support(src, cl), indent=1, default=str))
     return 0

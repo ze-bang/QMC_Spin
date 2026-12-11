@@ -481,6 +481,19 @@ int64_t LoopAdapt::update(int64_t nloops, uint64_t steps, int64_t started, int64
     return std::max<int64_t>(1, (int64_t)std::llround(std::min(want, up)));
 }
 
+int64_t LoopAdapt::update(int64_t nloops, uint64_t steps, uint64_t steps_capped, int64_t started, int64_t n,
+                          double long_ratio) {
+    if (started <= 0 || n <= 0 || steps == 0) return nloops;
+    ++sweeps;
+    const double keep = sweeps > 2 ? 1.0 - 2.0 / double(sweeps) : 0.0;
+    visits = keep * visits + double(steps);
+    capped = keep * capped + double(steps_capped);
+    opsum = keep * opsum + double(started) * double(n);
+    const double want = 2.0 * opsum / std::min(visits, long_ratio * capped);
+    const double up = 2.0 * double(std::max<int64_t>(nloops, 1)) + 1.0;
+    return std::max<int64_t>(1, (int64_t)std::llround(std::min(want, up)));
+}
+
 void SseXxz::loop_update(Rng& r) {
     const XxzTables& t = *T;
     const int N = t.N, S = t.nsub;

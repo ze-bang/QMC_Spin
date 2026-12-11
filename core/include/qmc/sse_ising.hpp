@@ -123,12 +123,26 @@ std::vector<double> draw_disorder(const DisorderSpec& d, int n, uint64_t disorde
 // z = (1,1,1), (1,-1,-1), (-1,1,-1), (-1,-1,1) over sqrt 3, so a [111] field has n.z = 1, -1/3, -1/3, -1/3.
 std::array<double, 3> pyrochlore_local_z(int sub);
 
+// Further-neighbour bonds of the pyrochlore (r_nn = nearest-neighbour distance), each (pair, image) once as in
+// Cluster::bonds, so a cluster too small to hold every neighbour as a distinct site lists a pair once per image:
+//   "J2":  shell 2, distance sqrt(3) r_nn, 12 per site (4 on each of the other three sublattices);
+//   "J3a": shell 3, distance 2 r_nn, with a site at the midpoint (straight on along a chain of bonds), 6 per site;
+//   "J3b": shell 3 with no site at the midpoint (across a hexagon), 6 per site.
+// Shell-3 partners are on the site's own sublattice. The split is by the image's displacement d: J3a when d/2 is a
+// nearest-neighbour displacement of the site.
+std::vector<Bond> pyrochlore_further_bonds(const Cluster& c, const std::string& kind);
+
 // Random-transverse-field Ising pyrochlore, energies in any unit (e.g. K):
-//   H = Jzz sum_<ij> S^z_i S^z_j - h sum_i (n.z_i) S^z_i - sum_i Delta_i S^x_i,   n = field / |field|,
-// bonds = the 6 pairs of every tetrahedron; Delta_i enters as hx with lam_i = Delta_i / 2.
-Model pyrochlore_rtfim(const Cluster& c, double Jzz, double h, std::array<double, 3> field, const std::vector<double>& delta);
+//   H = Jzz sum_<ij> S^z_i S^z_j + J2 sum_<<ij>> S^z_i S^z_j + J3a sum_[ij]a S^z_i S^z_j + J3b sum_[ij]b S^z_i S^z_j
+//       - h sum_i (n.z_i) S^z_i - sum_i Delta_i S^x_i,   n = field / |field|,
+// nearest-neighbour bonds = the 6 pairs of every tetrahedron, further bonds from pyrochlore_further_bonds (all S^z
+// along the local axes); Delta_i enters as hx with lam_i = Delta_i / 2. A further coupling that is 0 adds no term.
+Model pyrochlore_rtfim(const Cluster& c, double Jzz, double h, std::array<double, 3> field, const std::vector<double>& delta,
+                       double J2 = 0, double J3a = 0, double J3b = 0);
 // Measurement spec for it: M = (4/N) sum (n.z_i) S^z_i (per tetrahedron, saturation 1), sublattice groups 0-3, bond
-// classes "apex" (touching sublattice 0) and "kag", per tetrahedron (N/2 of them).
-IsingMeasure pyrochlore_rtfim_measure(const Cluster& c, std::array<double, 3> field);
+// classes "apex" (touching sublattice 0) and "kag", then "J2", "J3a", "J3b" for each of those couplings that is not 0
+// (pass the model's values), all per tetrahedron (N/2 of them).
+IsingMeasure pyrochlore_rtfim_measure(const Cluster& c, std::array<double, 3> field, double J2 = 0, double J3a = 0,
+                                      double J3b = 0);
 
 }  // namespace qmc

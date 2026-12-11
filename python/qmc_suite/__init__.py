@@ -18,7 +18,7 @@ import importlib.util
 import os
 import sys
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 
 def _load_core():
@@ -45,7 +45,7 @@ Cluster, Model, IceSampler, Rng = _core.Cluster, _core.Model, _core.IceSampler, 
 pyrochlore_xxz, xxz = _core.pyrochlore_xxz, _core.xxz
 IsingMeasure, IsingTables, SseIsing, DisorderSpec = _core.IsingMeasure, _core.IsingTables, _core.SseIsing, _core.DisorderSpec
 draw_disorder, pyrochlore_rtfim, pyrochlore_rtfim_measure = _core.draw_disorder, _core.pyrochlore_rtfim, _core.pyrochlore_rtfim_measure
-pyrochlore_local_z = _core.pyrochlore_local_z
+pyrochlore_local_z, pyrochlore_further_bonds = _core.pyrochlore_local_z, _core.pyrochlore_further_bonds
 XxzMeasure, XxzTables, SseXxz = _core.XxzMeasure, _core.XxzTables, _core.SseXxz
 find_gauge, xxz_measure = _core.find_gauge, _core.xxz_measure
 bond_displacements, min_image_displacements = _core.bond_displacements, _core.min_image_displacements
@@ -59,6 +59,14 @@ def build_info() -> dict:
     """dict(commit, dirty, compiler, flags) of the compiled core."""
     c, d, comp, fl = _core.build_info()
     return {"commit": c, "dirty": d, "compiler": comp, "flags": fl}
+
+
+def commit() -> str:
+    """The commit this installation was built from: ``git describe`` of the source tree at build time (e.g.
+    "v1.1-9-gabc1234", with "-dirty" if tracked files were modified; "v<version>-nogit" when built from a tree without
+    git history). Recorded in the compiled core, so it works in an installed copy too; the same string as every run
+    folder's build stamp."""
+    return _core.build_info()[0]
 
 
 from .api import Result, find_program, read_thermo, run_ice, run_program, run_sse, run_tfim, run_worm  # noqa: E402,F401

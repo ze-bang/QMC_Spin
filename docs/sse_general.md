@@ -22,6 +22,7 @@ qmc-gsse model=model.explicit.json dry=1                                   # cer
 from qmc_suite import spinmodel as smf
 m = smf.load("model.json")                         # spin_model.Model (lattice or explicit form, any S)
 smf.support(m)                                     # which engine claims it, and why the others refuse it
+smf.support_answer(m)                              # the same per task, as a support/1 document (below)
 res = smf.run_gsse(m, "runs/x", T=[0.5, 1.0], sweeps=100000)
 res["E"], res["C"], res["chiz"]                    # (mean, error) arrays over T
 smf.thermal_reference(m, [0.5, 1.0])               # exact values for small models (dense ED)
@@ -33,6 +34,30 @@ lattice-form documents with the same site order (`lattice_document("kagome:L=3")
 `tests/python/test_spinmodel.py`). The package `spin_model` is imported if installed (`pip install .` installs it at a
 pinned commit); otherwise a source tree finds it through `$SPIN_MODEL_SRC` (a spin_model clone) or a copy in
 `vendor/spin_model`, if the tree has one.
+
+## Which tasks qmc_suite can run on a model (`support/1`)
+
+`smf.support_answer(model)` (command line `python -m qmc_suite.spinmodel support1 model.json`) answers in the
+`support/1` format that spin-model codes share: for each of six tasks, `can` (true or false), the `engine`, `cost`
+(null: there is no cost model per model file), `reasons` (one sentence per obstacle, empty when `can`), an optional
+`approximation` (what a "can" answer gives up; absent means exact up to the statistical error and the parameters the
+run records) and `engines` (each engine's own verdict for that task). The document also carries `schema`,
+`code` = "qmc_suite", `version`, `commit` (`qmc_suite.commit()`: `git describe` of the source tree when the compiled
+core was built, so an installed copy knows it), `model_hash` (the spin_model hash), `spin_model_version` and
+`answered_by` = "native".
+
+| Task | Engines, in order of preference | What a "can" gives |
+|---|---|---|
+| `ground_state` | `gfmc` when spin_model's sign certificate finds the whole H sign-free; else `qmc-gsse`, `qmc-sse`; else `gfmc` | GFMC: exact once the certificate's gauge is set on the model; the SSEs: the low-temperature limit (T below the finite-size gap); GFMC on a model with a sign problem: a fixed-node upper bound (needs a node guide) |
+| `thermodynamics` | `qmc-gsse`, `qmc-sse` | E, C, M, susceptibilities against T |
+| `spectrum` | `qmc-gsse` (total S^z conserved) | the lowest energy of each total-S^z sector only, from the sector energies at low T (`sectors=`) |
+| `dynamics`, `quench`, `classical_order` | none | cannot: no real-frequency or real-time method, no classical vector-spin Monte Carlo |
+
+Each engine verdict is `support()`'s, except two that belong to one task: `spectrum` refuses qmc-gsse on a model that
+does not conserve total S^z (the refusal of the run-time option `sectors=`), and `ground_state` refuses gfmc on a model
+without off-diagonal terms (GFMC has nothing to project). A model refused as a whole (`"bc": "infinite"`) is "cannot"
+for every task with that reason, where `support()` raises. `gfmc` appears only where the installation has
+`qmc_suite.gfmc`. Tests: `tests/python/test_support1.py`.
 
 ## What is supported, and what is refused
 
@@ -111,7 +136,10 @@ that brings two sectors close, E(m+1) - E(m) + h (times N) is the gap at low T. 
 keeps every bin of every observable). The run folder is the suite's usual one: `manifest.json` (build, seeds, options,
 the spin_model hash from the file's meta, the engine's own model hash, the gauge), `bins.jsonl`, `summary.csv`,
 `thermo.csv`, `loops.csv` (loops per sweep, mean length, bounce fraction, loops that did not start, aborts), `vertex.txt`
-(solved tables), `checkpoint/`.
+(solved tables), `checkpoint/`. Flags in `thermo.csv`: `not-thermalized` (the first and second halves of the E or M2
+bins differ by more than 3 standard errors), `no-plateau:E` (the energy's error at the two longest bin lengths differs
+by over 10 %), `cutoff-grew` (the string grew while measuring), `loop-aborts` (the hang guard undid a loop while
+measuring) and `few-loops` (see Limits).
 
 ## Validation
 
@@ -131,4 +159,12 @@ every sign-free example of the spin_model library against exact diagonalization;
   them and is faster.
 - Vertex tables grow as (2S+1)^8 per two-site type; types beyond ~5e7 table entries are refused.
 - In regimes where the loops are long (large S, low T, large clusters), the number of loops per sweep is adapted during
-  thermalization so that a sweep visits about 2n vertices.
+  thermalization so that a sweep visits about 2n vertices on average (n operators in the string), then fixed for the measurement. A loop undone by the hang
+  guard (flag `loop-aborts`) is left out of this adaptation, and loops longer than 2n lower the count at most
+  `long_ratio` = 4 times below what they would give counted at 2n visits each. Without these two rules one very long
+  loop while the string was still filling could leave 1 loop per sweep for the rest of thermalization, and one loop per
+  sweep could not equilibrate that configuration (seen on the 12-site transverse-field Ising ring at the critical
+  field, T = 0.005, in 3 of 16 seeds). Where loops longer than 2n make most of the visits, a sweep then visits more
+  than 2n vertices on average. `thermo.csv` flags `few-loops` when the measuring sweeps' own loops ask for over 4 times
+  the loops per sweep thermalization fixed (2 <n> / visits per loop attempt): such a run covers under a quarter of the
+  string per sweep and may not be equilibrated; run it with longer thermalization or another seed.

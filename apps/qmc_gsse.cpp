@@ -167,6 +167,7 @@ int main(int argc, char** argv) {
                 R[k].adapt = c.get_val<int>(p + "adapt") != 0;
                 const auto as = c.get_vec<double>(p + "adapt_state");
                 R[k].adapt_state.visits = as.at(0); R[k].adapt_state.opsum = as.at(1); R[k].adapt_state.sweeps = (int64_t)as.at(2);
+                R[k].adapt_state.capped = as.size() > 3 ? as[3] : as.at(0);   // checkpoints before the capped sum
                 const auto st = c.get_vec<uint64_t>(p + "stats");
                 R[k].grow_events = st.at(0); R[k].loops = st.at(1); R[k].loop_steps = st.at(2); R[k].bounces = st.at(3);
                 R[k].aborts = st.at(4); R[k].sweeps = st.at(5); R[k].nostart = st.at(6);
@@ -214,7 +215,8 @@ int main(int argc, char** argv) {
                 c.put_val(p + "n", R[k].n);
                 c.put_val(p + "nloops", R[k].nloops);
                 c.put_val(p + "adapt", int(R[k].adapt));
-                c.put_vec(p + "adapt_state", std::vector<double>{R[k].adapt_state.visits, R[k].adapt_state.opsum, double(R[k].adapt_state.sweeps)});
+                c.put_vec(p + "adapt_state", std::vector<double>{R[k].adapt_state.visits, R[k].adapt_state.opsum,
+                                                                    double(R[k].adapt_state.sweeps), R[k].adapt_state.capped});
                 c.put_vec(p + "stats", std::vector<uint64_t>{R[k].grow_events, R[k].loops, R[k].loop_steps, R[k].bounces,
                                                              R[k].aborts, R[k].sweeps, R[k].nostart});
                 for (auto& o : obs[k]) c.put_obs(p + o.name, o);
@@ -309,6 +311,14 @@ int main(int argc, char** argv) {
             }
             if (grow_meas[k]) addflag(wflags, "cutoff-grew");
             if (R[k].aborts) addflag(wflags, "loop-aborts");
+            {   // few-loops: the measuring sweeps' own attempts and visits ask for over 4 times the loops per sweep that
+                // thermalization fixed (2 <n> / visits per attempt): the run covers well under a quarter of the string
+                // per sweep and may not be equilibrated
+                const auto& r = R[k];
+                const double tries = double(r.loops + r.nostart);
+                const double want = r.loop_steps ? 2.0 * obs[k][iN].mean() * tries / double(r.loop_steps) : 0.0;
+                if (double(r.nloops) < 0.25 * want) addflag(wflags, "few-loops");
+            }
             addflag(wflags, dirty);
             W << json_num(Ts[k]);
             for (int o = 0; o < nobs; ++o) {

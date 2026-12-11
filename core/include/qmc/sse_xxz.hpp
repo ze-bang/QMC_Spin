@@ -109,11 +109,19 @@ public:
 // Earlier builds set nloops halfway to (that sweep's own visits -> 2n). That follows the typical sweep, not the mean,
 // and can drop by at most a factor 2 per sweep while it can rise without bound: with heavy-tailed loop lengths (rare
 // loops of many n visits) the mean visits per sweep settled far above 2n (docs/sse_xxz.md, "Loops and the cutoff").
+// SseGeneral uses the second form: it also passes `steps_capped`, the visits with each loop counted at most 2n, and
+// the visits used are min(visits, long_ratio x capped). Loops longer than 2n then lower nloops at most long_ratio
+// times below what they would give counted at 2n each. Without it a single loop of thousands of n visits, while the
+// string was still filling, set nloops to 1; one loop per sweep could not equilibrate that configuration, which kept
+// making such loops, and nloops stayed at 1 for the rest of thermalization (docs/sse_general.md, "Limits"). Where
+// visits <= long_ratio x capped at every adapting sweep, the two forms give the same nloops.
 struct LoopAdapt {
     double visits = 0, opsum = 0;             // discounted sums: vertex visits; loops started x n
     int64_t sweeps = 0;                       // adapting sweeps so far
+    double capped = 0;                        // discounted sum of visits, each loop counted at most 2n (second form)
     // one adapting sweep: `started` loops on a string of n operators made `steps` visits; returns the new nloops
     int64_t update(int64_t nloops, uint64_t steps, int64_t started, int64_t n);
+    int64_t update(int64_t nloops, uint64_t steps, uint64_t steps_capped, int64_t started, int64_t n, double long_ratio);
 };
 
 // Loop-length record for diagnostics (no effect on the simulation): loops and their visits in log2 bins of the
