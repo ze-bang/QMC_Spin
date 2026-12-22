@@ -69,14 +69,6 @@
 
 using namespace qmc;
 
-static std::vector<double> parse_list(const std::string& s) {
-    std::vector<double> v;
-    std::stringstream ss(s);
-    std::string x;
-    while (std::getline(ss, x, ',')) if (!x.empty()) v.push_back(std::stod(x));
-    return v;
-}
-
 // value over all bins and delete-a-block jackknife error (<= 32 blocks; qmc/jackknife.hpp). Before the fix (a07e8b3 and
 // earlier) the last nb % 32 bins were dropped from both.
 template <class F>

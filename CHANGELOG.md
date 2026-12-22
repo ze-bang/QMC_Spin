@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.0.0 (2026-12-20)
+- First release with the GFMC engine (below). A major version: three public names are removed (below, each with
+  its replacement). New dependency: jax, which the GFMC engine runs on.
+- **Fix: functions that fork worker processes (a `workers=` or `procs=` argument, e.g. `qmc_suite.exact.trace_projected`)
+  could hang** once the calling process had run a multithreaded BLAS call: a forked worker keeps the BLAS thread
+  pool's bookkeeping but not its threads, and an OpenMP-threaded BLAS then waits for them forever. While the workers
+  live, BLAS and OpenMP now run one thread in the caller and in every worker (`threadpoolctl`, a new dependency). Runs
+  that already limited BLAS to one thread are unchanged, byte for byte.
+- `make test` runs every Python test file in its own process (`tests/run_python_tests.sh`), one BLAS and OpenMP thread
+  each.
+- **Removed public names** (nothing in this package called them). Looking one up now raises an ImportError that
+  names its replacement:
+  - `qmc_suite.run_ice` (and `qmc_suite.api.run_ice`): use `run_program("qmc-ice", out, cluster=..., sweeps=...,
+    therm=..., seed=...)`; the program `qmc-ice` is unchanged.
+  - `qmc_suite.min_image_displacements` (compiled binding): use `bond_displacements(cluster, shell)` for
+    `xxz(cluster, shell, ...)`, `pyrochlore_bond_displacements(cluster)` for `pyrochlore_xxz`, or
+    `Cluster.min_image(x_j - x_i)` for each hop of another model.
+  - `qmc_suite.spinmodel.site_permutation`: `lattice_document(spec)` numbers the sites as `Cluster.named(spec)` does,
+    and `qmc-gsse` runs in the spin_model file's own site order; to match other positions, compare
+    `Cluster.min_image(p - x)` over `model.geometry["positions"]` and `Cluster.pos`.
+- **New in the package: the GFMC engine `qmc_suite.gfmc`** and its command `qmc gfmc run|plan|bracket`
+  (`docs/gfmc.md`): continuous-time Green's-function Monte Carlo, exact on sign-free models and fixed node otherwise,
+  with forward walking, separate node and importance guides, and checkpoint/restart. The bulk model
+  (`gfmc.bulk_model`, `qmc gfmc model=bulk`) takes its couplings as numbers in Jzz units (`Khex= c7= nu_mean= a8= b8=
+  Kchain= Ksite= V=`); its series couplings are not part of this release, and `model=bulk x= f=` stops with a message
+  that says so. `sign_order=primitive_scan` (`SignRule(..., order="primitive_scan")`, also for `MonopolePenalty`)
+  takes the U sign rule's free variables in the order `Cluster.site_order("primitive_scan")`; the sign guide's label
+  then ends in `:primitive_scan`. Any other order name is refused.
+
 ## 1.2.0 (2026-12-10)
 - First release that Spin_Suite 1.0 can plan with: its planner reads the `support/1` answer below directly from
   this package.

@@ -204,9 +204,8 @@ bool find_gauge(Model& m);
 // translation classes of pairs (class = sub_i * N + j', j' = j translated with i to cell 0; skipped if N > max_corr_n).
 // hop_disp is copied in (one per hop object, model order).
 XxzMeasure xxz_measure(const Cluster& c, const std::vector<Vec3>& hop_disp, int max_corr_n = 1024);
-// Hop displacements: for xxz(c, shell, ...) the bond images of c.bonds(shell); for any other model the minimum image.
+// Hop displacements for xxz(c, shell, ...): the bond images of c.bonds(shell).
 std::vector<Vec3> bond_displacements(const Cluster& c, int shell);
-std::vector<Vec3> min_image_displacements(const Cluster& c, const Model& m);
 // For pyrochlore_xxz(c, ...): the bond images of the tetrahedron bonds in its object order (up tetrahedra: b_nu - b_mu,
 // down: b_mu - b_nu), exact on every cluster (on small ones a pair of sites is joined by two images and the minimum
 // image would be wrong).

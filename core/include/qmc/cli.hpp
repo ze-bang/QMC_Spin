@@ -10,6 +10,7 @@
 #include <cctype>
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -55,6 +56,15 @@ inline std::string unknown_key_message(const std::string& key, const std::vector
         m += "?)";
     }
     return m + "; --help lists the options";
+}
+
+// A comma-separated list of numbers ("0.5,1,2"; empty items are skipped), e.g. T= and field=.
+inline std::vector<double> parse_list(const std::string& s) {
+    std::vector<double> v;
+    std::stringstream ss(s);
+    std::string x;
+    while (std::getline(ss, x, ',')) if (!x.empty()) v.push_back(std::stod(x));
+    return v;
 }
 
 inline void print_help(const std::string& prog, const std::string& usage, const std::vector<OptSpec>& spec) {

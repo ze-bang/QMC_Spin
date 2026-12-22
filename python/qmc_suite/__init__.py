@@ -18,7 +18,7 @@ import importlib.util
 import os
 import sys
 
-__version__ = "1.2.0"
+__version__ = "2.0.0"
 
 
 def _load_core():
@@ -48,7 +48,7 @@ draw_disorder, pyrochlore_rtfim, pyrochlore_rtfim_measure = _core.draw_disorder,
 pyrochlore_local_z, pyrochlore_further_bonds = _core.pyrochlore_local_z, _core.pyrochlore_further_bonds
 XxzMeasure, XxzTables, SseXxz = _core.XxzMeasure, _core.XxzTables, _core.SseXxz
 find_gauge, xxz_measure = _core.find_gauge, _core.xxz_measure
-bond_displacements, min_image_displacements = _core.bond_displacements, _core.min_image_displacements
+bond_displacements = _core.bond_displacements
 pyrochlore_bond_displacements = _core.pyrochlore_bond_displacements
 WormSpec, WormTables, Worm, worm_spec, worm_spec_plain = _core.WormSpec, _core.WormTables, _core.Worm, _core.worm_spec, _core.worm_spec_plain
 GModel, GsseTables, SseGeneral, GsseRefusal = _core.GModel, _core.GsseTables, _core.SseGeneral, _core.GsseRefusal
@@ -69,7 +69,10 @@ def commit() -> str:
     return _core.build_info()[0]
 
 
-from .api import Result, find_program, read_thermo, run_ice, run_program, run_sse, run_tfim, run_worm  # noqa: E402,F401
+from .api import Result, find_program, read_thermo, run_program, run_sse, run_tfim, run_worm  # noqa: E402,F401
+from . import _removed  # noqa: E402
+
+__getattr__ = _removed.module_getattr(__name__)
 
 # Optional compatibility aliases of a development tree (not part of the release).
 if importlib.util.find_spec(f"{__name__}._aliases") is not None:

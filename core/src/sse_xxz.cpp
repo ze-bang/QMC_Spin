@@ -851,19 +851,6 @@ std::vector<Vec3> bond_displacements(const Cluster& c, int shell) {
     return d;
 }
 
-std::vector<Vec3> min_image_displacements(const Cluster& c, const Model& m) {
-    std::vector<Vec3> d;
-    for (const Term& t : m.terms) {
-        if (t.kind != "hop") continue;
-        for (const auto& s : t.sites) {
-            Vec3 x;
-            for (int k = 0; k < 3; ++k) x[k] = c.pos[s[1]][k] - c.pos[s[0]][k];
-            d.push_back(c.min_image(x));
-        }
-    }
-    return d;
-}
-
 std::vector<Vec3> pyrochlore_bond_displacements(const Cluster& c) {
     if (!c.is_pyrochlore()) throw std::invalid_argument("pyrochlore_bond_displacements needs a pyrochlore cluster");
     std::vector<Vec3> d;

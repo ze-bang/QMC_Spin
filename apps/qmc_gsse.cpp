@@ -37,14 +37,6 @@
 
 using namespace qmc;
 
-static std::vector<double> parse_list(const std::string& s) {
-    std::vector<double> v;
-    std::stringstream ss(s);
-    std::string x;
-    while (std::getline(ss, x, ',')) if (!x.empty()) v.push_back(std::stod(x));
-    return v;
-}
-
 static std::string slurp(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) throw std::runtime_error("cannot read " + path);

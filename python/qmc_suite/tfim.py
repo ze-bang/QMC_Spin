@@ -15,6 +15,7 @@ import os
 import numpy as np
 
 from . import IsingMeasure, IsingTables, Model, SseIsing, Rng
+from ._forkpool import fork_pool
 
 
 def chain_tfim(J, delta, h=0.0, periodic=False):
@@ -361,8 +362,6 @@ def exact_trace_thermo(model, Ts, measure=None, krylov=200, block=256, workers=1
     |a> of <a|f(H)|a>, each from an m-step Lanczos (Gauss) quadrature started at |a> (no sampling; exact once the
     quadrature has converged in m, which the caller checks by comparing two m). Gives E, C (per site), M, dMdT,
     E<class>, Sz<group> (all diagonal operators) in the engine's conventions; not S^x. For N up to ~18."""
-    import multiprocessing as mp
-
     import scipy.sparse as sp
     import scipy.sparse.linalg as sla
 
@@ -396,7 +395,7 @@ def exact_trace_thermo(model, Ts, measure=None, krylov=200, block=256, workers=1
     _TRACE.update(H=H, m=int(min(krylov, 1 << n)), betas=betas, e0=e0, diag=diag)
     jobs = [(lo, min(lo + block, 1 << n)) for lo in range(0, 1 << n, block)]
     if workers > 1:
-        with mp.get_context("fork").Pool(workers) as p:
+        with fork_pool(workers) as p:
             parts = p.map(_trace_block, jobs)
     else:
         parts = [_trace_block(j) for j in jobs]

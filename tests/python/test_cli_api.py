@@ -1,5 +1,7 @@
 """Command line and Python API: --help with every key and its default, refusal of unknown keys with the closest key,
-config files for every program, the run_* functions, `qmc batch`, and the GIL released during in-process runs."""
+config files for every program, the run_* functions, `qmc batch`, the GIL released during in-process runs, and the
+names removed in 2.0.0 refused with their replacement."""
+import importlib
 import os
 import subprocess
 import threading
@@ -131,3 +133,16 @@ def test_in_process_run_releases_the_gil():
     dur = stamps[-1] - stamps[0]
     assert len(stamps) > 10 and dur > 0.05, (len(stamps), dur)
     assert np.max(np.diff(stamps)) < 0.5 * dur, (np.max(np.diff(stamps)), dur)
+
+
+@pytest.mark.parametrize("module,name,use", [("qmc_suite", "run_ice", "run_program"),
+                                             ("qmc_suite.api", "run_ice", "run_program"),
+                                             ("qmc_suite", "min_image_displacements", "bond_displacements"),
+                                             ("qmc_suite.spinmodel", "site_permutation", "lattice_document")])
+def test_removed_name_is_refused_with_its_replacement(module, name, use):
+    mod = importlib.import_module(module)
+    with pytest.raises(ImportError, match=f"{name} was removed in qmc_suite 2.0.0; use .*{use}"):
+        getattr(mod, name)
+    with pytest.raises(ImportError, match=use):
+        exec(f"from {module} import {name}", {})
+    assert not hasattr(mod, "no_such_name")

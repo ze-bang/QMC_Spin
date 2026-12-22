@@ -39,6 +39,10 @@ from pathlib import Path
 
 import numpy as np
 
+from . import _removed
+
+__getattr__ = _removed.module_getattr(__name__)
+
 FORMAT = "spin_model/1"
 S3 = math.sqrt(3.0)
 
@@ -446,29 +450,6 @@ def lattice_document(spec: str, terms=None, bonds=None, name: str = "", energy_u
             "lattice": {"vectors": vec, "basis": [{"pos": p, "S": 0.5} for p in basis]},
             "cluster": cl, "bonds": bonds if bonds is not None else {"J1": {"shell": 1}},
             "terms": terms if terms is not None else [{"on": "J1", "exchange": 1.0}], "constant": 0.0}
-
-
-def site_permutation(cluster, model) -> list:
-    """p with p[k] = the qmc_suite site of spin_model site k, matched by position modulo the cluster's superlattice
-    (the identity for lattice_document of the same spec). Raises if the positions do not match one to one."""
-    pos = model.geometry.get("positions")
-    if pos is None:
-        raise ValueError("the model carries no positions (geometry.positions): expand a lattice-form document")
-    if len(pos) != cluster.n:
-        raise ValueError(f"{len(pos)} sites against {cluster.n}")
-    P = np.array([list(p) + [0.0] * (3 - len(p)) for p in pos])
-    Q = np.array(cluster.pos)
-    out = []
-    for k in range(len(P)):
-        d = [np.linalg.norm(np.asarray(cluster.min_image(list(P[k] - Q[i])))) for i in range(len(Q))]
-        i = int(np.argmin(d))
-        if d[i] > 1e-8:
-            raise ValueError(f"spin_model site {k} at {P[k].tolist()} has no qmc_suite site")
-        out.append(i)
-    if sorted(out) != list(range(len(Q))):
-        raise ValueError("the position match is not a permutation")
-    return out
-
 
 
 # ---- exact finite-temperature reference (what qmc-gsse measures) ---------------------------------------------------------

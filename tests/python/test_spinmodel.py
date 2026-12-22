@@ -111,7 +111,6 @@ def test_builtin_lattices_have_the_same_site_order(spec):
     cl = q.Cluster.named(spec)
     m = sm.load(smf.lattice_document(spec))
     assert m.N == cl.n
-    assert smf.site_permutation(cl, m) == list(range(cl.n))
     # the shell-1 bonds are the same pairs (each image once)
     ij, _ = cl.bonds(1)
     ours = sorted(tuple(sorted(p)) for p in ij)
@@ -151,7 +150,7 @@ def test_to_qmc_model_refuses_with_the_reason():
 
 
 def test_ice_manifold_certificate_gives_the_pi_flux_rule():
-    geo = pytest.importorskip("qmc_suite.gfmc.geometry")   # hexagons and the pi-flux rule of the GFMC module
+    from qmc_suite.gfmc import geometry as geo   # hexagons and the pi-flux rule of the GFMC module
     cl = q.Cluster.named("pyrochlore:L=1")
     hexes = [list(h) for h in geo.hexagons(cl)]
     try:

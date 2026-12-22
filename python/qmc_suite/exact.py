@@ -19,6 +19,7 @@ import numpy as np
 from scipy.optimize import fsolve
 
 from . import ed
+from ._forkpool import fork_pool
 
 
 def _kernel(E, beta):
@@ -282,8 +283,6 @@ def trace_projected(model, Ts, mw, mnorm=1.0, groups=None, krylov=160, block=256
     """Complete-basis trace (Tr f(H) = sum over all 2^n basis states |a> of <a|f(H)|a>, each from an m-step Lanczos
     quadrature started at |a>; no sampling, exact once converged in m, which the caller checks with two m) of any
     zz/hz/hop/hx model. Returns E, C (per site), Mn, dMndT, Sz<g> as `projected` (not chin), and e0, krylov."""
-    import multiprocessing as mp
-
     import scipy.sparse.linalg as sla
     n = model.n
     H = ed.sparse_h(model, ed.basis(n))
@@ -296,7 +295,7 @@ def trace_projected(model, Ts, mw, mnorm=1.0, groups=None, krylov=160, block=256
     _TR.update(H=H, m=int(min(krylov, 1 << n)), betas=1.0 / Ts, e0=e0, diag=np.stack(cols, 1))
     jobs = [(lo, min(lo + block, 1 << n)) for lo in range(0, 1 << n, block)]
     if workers > 1:
-        with mp.get_context("fork").Pool(workers) as p:
+        with fork_pool(workers) as p:
             parts = p.map(_trace_part, jobs)
     else:
         parts = [_trace_part(j) for j in jobs]

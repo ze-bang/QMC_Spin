@@ -4,14 +4,15 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "qmc-spin"
-version = "1.2.0"
-description = "Quantum Monte Carlo for quantum spin lattice models: directed-loop and transverse-field Ising SSE, continuous-time worm, replica exchange, a general SSE for any sign-free spin_model file, with exact references and error analysis"
+version = "2.0.0"
+description = "Quantum Monte Carlo for quantum spin lattice models: directed-loop and transverse-field Ising SSE, continuous-time worm, replica exchange, a general SSE for any sign-free spin_model file, Green's-function Monte Carlo with fixed node, with exact references and error analysis"
 readme = "README.md"
 license = {text = "MIT"}
 authors = [{name = "Zhengbang Zhou"}]
 requires-python = ">=3.10"
 # spin_model (MIT): the model-file package that qmc_suite.spinmodel reads spin_model/1 files with; pinned to one commit.
-dependencies = ["numpy", "scipy",
+# jax: the GFMC engine (qmc_suite.gfmc) runs on it, in float64, on the CPU or a GPU.
+dependencies = ["numpy", "scipy", "threadpoolctl", "jax",
                 "spin_model @ git+https://github.com/ze-bang/spin_model@31e2dddc8a50436ae7ae5eaec6d481b1dbd147e6"]
 keywords = ["quantum Monte Carlo", "stochastic series expansion", "worm algorithm", "spin models", "pyrochlore"]
 classifiers = [

@@ -24,6 +24,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import _removed
+
+__getattr__ = _removed.module_getattr(__name__)
+
 PROGRAMS = ("qmc-sse", "qmc-worm", "qmc-tfim", "qmc-ice", "qmc-gsse")
 
 
@@ -149,12 +153,6 @@ def run_tfim(out, *, cluster: str = "pyrochlore:L=1", T=None, sweeps: int = 1000
     `qmc-tfim --help` and docs/sse_ising.md)."""
     return run_program("qmc-tfim", out, **_drop_none(dict(cluster=cluster, T=T, sweeps=sweeps, therm=therm, seed=seed,
                                                           **options)))
-
-
-def run_ice(out, *, cluster: str = "pyrochlore:L=1", sweeps: int = 1000, therm: int = 100, seed: int = 1,
-            **options) -> Result:
-    """Classical sampling of the pyrochlore ice manifold (qmc-ice); results from summary.csv."""
-    return run_program("qmc-ice", out, **_drop_none(dict(cluster=cluster, sweeps=sweeps, therm=therm, seed=seed, **options)))
 
 
 def _drop_none(d: dict) -> dict:

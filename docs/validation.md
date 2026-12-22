@@ -23,6 +23,7 @@ or, in a development build, `make test` and `make examples`. The continuous-inte
 | Worm (`qmc-worm`) | dense ED with every term, inhomogeneous couplings and a gauge; Jordan–Wigner; XX rings; hexagon moves against the plain worm | `test_worm.py` |
 | Replica exchange | dense ED (worm and SSE); the predicted SSE swap rate | `test_worm.py` |
 | General SSE (`qmc-gsse`) and spin_model files | detailed balance and least bounce of every exit table; dense ED of every estimator on small models of every kind (spin 1/2, 1, 3/2, mixed; U(1) or not; one-site terms, free sites); the reader, the sign certificate and the refusals; deterministic and resumable run folders; loops per sweep recover after very long loops early in thermalization (12-site critical transverse-field Ising ring, T = 0.005), the `few-loops` flag; the loop-count adaptation on the recorded sequence that locked it before (`test_core`) | `test_gsse.py`, `test_spinmodel.py`, `test_core.cpp` |
+| Green's-function Monte Carlo (`qmc_suite.gfmc`) | one interval of the walk against exp(-τ H^γ_FN) built explicitly (6-site chain with a signed guide and a separate importance amplitude; 16-site pyrochlore); local energies against the rows of H_FN; zero variance with the exact ground state as guide; the 16-site pyrochlore XXZ ground-state energy against dense ED; the Heisenberg chain against the Bethe ansatz; bit-identical rerun and resume; five known failure modes (tiled starts, a heavy-tailed guide, K = 0 labelled as a gradient, pair binding, a silent JAX CPU fallback) | `test_gfmc.py` |
 | The `support/1` answer | the document's fields (the format's rules), every task's verdict against each engine's own check, the task table, the command line and the build's commit, on the spin_model examples and crafted models (three-site terms, frustrated signs, spin 2, diagonal only, infinite chain) | `test_support1.py` |
 | Run folders, resume, provenance, command line, Python API | bit-identical reruns, resume = uninterrupted run, any thread count = one thread; refusals | `test_runs.py`, `test_cli_api.py` |
 
@@ -49,6 +50,9 @@ this repository, but each can be reproduced with the programs and the exact refe
   chain, alternating spin-1/2 / spin-1 chain, 16-site pyrochlore XXZ in local frames) agree with exact diagonalization
   at three temperatures each (E, C and susceptibilities or ⟨M²⟩, pass rule below; smallest combined p 0.048, largest
   |z| 2.0); the six examples it does not claim are refused with the reason.
+- GFMC (docs/gfmc.md): Heisenberg chains after the Marshall rotation against the Bethe ansatz at 16–128 sites; fixed
+  node against the lowest eigenvalue of the explicitly built H^γ_FN on frustrated 16-site clusters; the 32-site
+  pyrochlore XXZ model (J± = +0.05 Jzz) and the 64-site ring model against exact diagonalization.
 - Pass rule: per temperature, the observables of one point are compared together by Hotelling's T² with the seeds'
   covariance (`qmc_suite.analysis.hotelling_vs_ref`; Student t for one observable), points are combined
   (`combine_p`), and a set passes at p ≥ 0.01 with no |z| > 4. A χ² of correlated observables as if independent

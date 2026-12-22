@@ -13,15 +13,7 @@ pair remove, node shift; qmc-worm fieldmove=)."""
 import numpy as np
 
 from . import Rng, Worm, WormTables
-
-
-def jackknife(bins, f):
-    """bins: (B, k) bin means; f(mean vector) -> scalar. Returns (value, error)."""
-    B = len(bins)
-    tot = bins.sum(0)
-    full = f(tot / B)
-    js = np.array([f((tot - bins[b]) / (B - 1)) for b in range(B)])
-    return full, np.sqrt((B - 1) / B * np.sum((js - js.mean()) ** 2))
+from .sse import jackknife
 
 
 def derived(B, beta, N, names, group_names, pyrochlore=False, mnorm=1.0):

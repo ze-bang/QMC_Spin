@@ -251,7 +251,6 @@ NB_MODULE(_core, m) {
     m.def("find_gauge", [](Model& mm) { return find_gauge(mm); }, nb::arg("model"));
     m.def("xxz_measure", &xxz_measure, nb::arg("cluster"), nb::arg("hop_disp") = std::vector<Vec3>{}, nb::arg("max_corr_n") = 1024);
     m.def("bond_displacements", &bond_displacements, nb::arg("cluster"), nb::arg("shell") = 1);
-    m.def("min_image_displacements", &min_image_displacements, nb::arg("cluster"), nb::arg("model"));
     m.def("pyrochlore_bond_displacements", &pyrochlore_bond_displacements, nb::arg("cluster"));
 
     nb::class_<WormSpec>(m, "WormSpec")
