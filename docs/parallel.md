@@ -37,6 +37,9 @@ All engines are single-threaded per Markov chain; parallelism comes from running
   (one engine object and RNG per thread).
 - **Worker processes:** functions with a `workers=` or `procs=` argument fork that many worker processes. While the
   workers live, BLAS and OpenMP run one thread in the caller and in every worker: a process forked while a BLAS thread
-  pool is active can wait forever for threads it did not inherit, and one thread per worker fits the cores.
+  pool is active can wait forever for threads it did not inherit, and one thread per worker fits the cores. The limit
+  has no effect on Apple's Accelerate, the BLAS of numpy's and scipy's wheels for macOS 14 and later: `threadpoolctl`,
+  which sets it, does not support Accelerate. If workers hang there, use one worker (the default of `workers=`): it
+  runs in the calling process, without a fork.
 
 Measured scaling (threads over temperatures, parallel processes, replica exchange) is in `benchmarks/RESULTS.md`.

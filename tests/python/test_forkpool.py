@@ -1,12 +1,16 @@
 """Forked worker pools (qmc_suite._forkpool.fork_pool). A worker forked while the caller's BLAS or OpenMP thread pool
 is active can wait forever for threads that did not survive the fork; fork_pool runs BLAS and OpenMP on one thread while
 its pool lives. Checked in a fresh process whose BLAS has been made multithreaded on purpose (the test runner gives
-every test file one thread), and no other place in the package starts processes, so every pool gets that cap."""
+every test file one thread), and no other place in the package starts processes, so every pool gets that cap. The
+thread counts are read with threadpoolctl, which does not see Apple's Accelerate: there only their comparison is
+skipped."""
 import os
 import re
 import signal
 import subprocess
 import sys
+
+import pytest
 
 PKG = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "python", "qmc_suite")
 STARTS_PROCESSES = re.compile(r"\bmultiprocessing\b|\bos\.fork\b|\bProcessPoolExecutor\b|\bget_context\(")
@@ -19,9 +23,14 @@ import scipy.sparse.linalg as sla
 from threadpoolctl import threadpool_info
 from qmc_suite._forkpool import fork_pool
 
+
+def threads():                                               # 0: threadpoolctl sees no BLAS or OpenMP pool
+    return max((i["num_threads"] for i in threadpool_info()), default=0)
+
+
 a = np.random.default_rng(1).standard_normal((800, 800))
 a = a @ a.T                                                  # starts the caller's BLAS thread pool
-print("threads before the fork:", max(i["num_threads"] for i in threadpool_info()), flush=True)
+print("threads before the fork:", threads(), flush=True)
 
 
 def work(i):
@@ -33,11 +42,13 @@ def work(i):
 
 with fork_pool(2) as p:
     print("worst relative difference", max(p.map(work, range(4))), flush=True)
-print("threads after the pool:", max(i["num_threads"] for i in threadpool_info()), flush=True)
+print("threads after the pool:", threads(), flush=True)
 """
 
 
-def test_workers_finish_after_threaded_blas():
+@pytest.fixture(scope="module")
+def child():
+    """Exit status (None: stopped after 120 s) and output of CHILD, run with four threads per BLAS or OpenMP pool."""
     env = {k: v for k, v in os.environ.items() if k not in THREADS}
     env.update({k: "4" for k in THREADS})
     env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)      # the package this test imports
@@ -47,13 +58,26 @@ def test_workers_finish_after_threaded_blas():
         out = proc.communicate(timeout=120)[0]
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)                  # the stalled workers too
-        out = proc.communicate()[0]
-        raise AssertionError(f"forked workers did not finish within 120 s after a threaded BLAS call:\n{out}")
-    assert proc.returncode == 0, out
+        return None, proc.communicate()[0]
+    return proc.returncode, out
+
+
+def test_workers_finish_after_threaded_blas(child):
+    status, out = child
+    assert status is not None, f"forked workers did not finish within 120 s after a threaded BLAS call:\n{out}"
+    assert status == 0, out
     worst = float(re.search(r"worst relative difference (\S+)", out).group(1))
     assert worst < 1e-10, out
-    before = int(re.search(r"threads before the fork: (\d+)", out).group(1))
-    after = int(re.search(r"threads after the pool: (\d+)", out).group(1))
+
+
+def test_thread_cap_ends_with_the_pool(child):
+    out = child[1]
+    counts = re.findall(r"threads (?:before the fork|after the pool): (\d+)", out)
+    assert len(counts) == 2, out
+    before, after = map(int, counts)
+    if sys.platform == "darwin" and before == after == 0:
+        pytest.skip("threadpoolctl sees no BLAS or OpenMP thread pool in this process (it does not support Apple's "
+                    "Accelerate), so the thread counts before and after the pool cannot be compared")
     assert before > 1 and after == before, out               # BLAS really was threaded; the cap ends with the pool
 
 
