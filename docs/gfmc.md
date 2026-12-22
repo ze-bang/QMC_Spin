@@ -52,13 +52,16 @@ suite never imports NetKet or any project's code: a network stays in its project
 ```
 qmc gfmc run   model=... cluster=... guide=... out=<new folder> [options]
 qmc gfmc plan  model=... cluster=... guide=... [walkers= mem_budget=]      # memory plan, nothing run
-qmc gfmc bracket model=pyrochlore_xxz cluster=... Jpm=<abs J> guide_plus=<g> guide_minus=<g> [gamma=1] out=<folder>
+qmc gfmc bracket model=pyrochlore_xxz cluster=... Jpm=<abs J> guide_minus=<g> [guide_plus=monopole gamma=1] out=<folder>
 ```
 Models: `model=pyrochlore_xxz Jpm= [Jzz=1 h=0]`, `model=ring [K=1 classes=hex(+eight+...)] [sector=Px,Py,Pz]`,
 `model=bulk Khex= c7= nu_mean= a8= b8= Kchain= Ksite= V=` (Jzz units), `model=chain L_chain=
 [Jz=1 Jxy=1 marshall=1]`. Clusters are any `Cluster.named` string (general FCC supercells, 16 to 3456 sites).
-Guides: `guide=<g>[*<g>...]` with `<g>` = `uniform`, `hexjastrow:0.15`, `loopjastrow:bh,b8,bc,bs`,
-`monopole[:a=..,b=..,sign=..]`, `sign:U|dress|Udress`; `node=<g> importance=<g>` for separate guides;
+The keys outside `[...]` have no default: a command without `model=`, `cluster=` (`L_chain=`, the number of sites,
+for the chain), `Jpm=` or one of the bulk couplings is refused with a message that names the key.
+Guides: `guide=<g>[*<g>...]` (default `guide=uniform`) with `<g>` = `uniform`, `hexjastrow:0.15`,
+`loopjastrow:bh,b8,bc,bs`, `monopole[:a=..,b=..,sign=..]` (without `a=`, a = min(0.5, 0.2 ln 1/|J±|) from `Jpm=`),
+`sign:U|dress|Udress`; `node=<g> importance=<g>` for separate guides (default `importance=uniform`);
 `sign_order=primitive_scan` takes the U sign rule's free variables in the order `Cluster.site_order("primitive_scan")`
 (without it they follow the suite's site order; any other value is refused).
 Options (defaults in `run.DEFAULTS`): `walkers` (2048), `dtau` (0.1), `n_eq` (100), `n_meas` (1000) intervals,

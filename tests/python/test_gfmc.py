@@ -456,3 +456,66 @@ def test_bulk_series_refused_without_private_module(tmp_path, monkeypatch):
     _, p = make_problem(kv)
     ref = gfmc.bulk_model(q.Cluster.named("pyrochlore:N=64"), BULK_DEMO)
     assert p.couplings == BULK_DEMO and p.label == ref.label and p.hash == ref.hash
+
+
+def test_cli_refuses_a_missing_model_size_or_coupling(tmp_path):
+    """`qmc gfmc` fills in no model, size or coupling that was left out. `model=chain` without `L_chain=` ran a
+    32-site chain, the other models without `cluster=` the 64-site pyrochlore cluster, a command without `model=` the
+    pyrochlore XXZ model, and guide=monopole on a model without J± used a = 0.5. Each such command is refused, naming
+    the key, before anything is planned or run. With the keys given, the problem is the one the Python constructors
+    build (same label and hash), so those commands run as before."""
+    from qmc_suite.gfmc.cli import MODELS, main, make_guide, make_problem
+    msg = r"^L_chain= is required \(model=chain: the number of sites\); it has no default$"
+    with pytest.raises(SystemExit, match=msg):
+        main(["plan", "model=chain", "walkers=32"])
+    with pytest.raises(SystemExit, match=r"^L_chain= is required"):
+        main(["run", "model=chain", "walkers=32", "n_meas=8", "device=cpu", "allow_dirty=1", "quiet=1",
+              f"out={tmp_path / 'r'}"])
+    assert not (tmp_path / "r").exists()
+    full = {"pyrochlore_xxz": {"cluster": "pyrochlore:L=1", "Jpm": "0.05"}, "ring": {"cluster": "pyrochlore:N=64"},
+            "bulk": {"cluster": "pyrochlore:N=64", **{k: repr(v) for k, v in BULK_DEMO.items()}},
+            "chain": {"L_chain": "8"}}
+    assert sorted(full) == sorted(MODELS)
+    for m, keys in full.items():
+        for k in keys:
+            with pytest.raises(SystemExit, match=rf"^{k}= is required \(.+\); it has no default$"):
+                make_problem({"model": m, **{j: v for j, v in keys.items() if j != k}})
+    with pytest.raises(SystemExit, match=r"^model= is required \(one of pyrochlore_xxz, ring, bulk, chain\)"):
+        make_problem(full["pyrochlore_xxz"])
+    with pytest.raises(SystemExit, match=r"^guide_minus= is required"):
+        main(["bracket", "model=pyrochlore_xxz", "cluster=pyrochlore:L=1", "Jpm=0.05", f"out={tmp_path / 'b'}"])
+    with pytest.raises(SystemExit, match=r"^Jpm= is required \(guide=monopole without a="):
+        make_guide("monopole", {"model": "ring"})
+    assert make_guide("monopole:a=0.4", {"model": "ring"}).label == gfmc.MonopolePenalty(0.4).label
+    assert make_guide("monopole", {"Jpm": "0.05"}).label == gfmc.MonopolePenalty(gfmc.default_monopole_a(0.05)).label
+    cl16, cl64 = q.Cluster.named("pyrochlore:L=1"), q.Cluster.named("pyrochlore:N=64")
+    refs = {"pyrochlore_xxz": gfmc.pyrochlore_xxz(cl16, Jpm=0.05), "ring": gfmc.ring_model(cl64),
+            "bulk": gfmc.bulk_model(cl64, BULK_DEMO), "chain": gfmc.chain_heisenberg(8)[1]}
+    for m, keys in full.items():
+        _, p = make_problem({"model": m, **keys})
+        assert (p.label, p.hash) == (refs[m].label, refs[m].hash), m
+    with pytest.raises(TypeError, match="Jpm"):
+        gfmc.pyrochlore_xxz(cl16)
+
+
+def test_cli_reads_every_key_through_given_or_a_shown_default():
+    """The kind of fault behind the 32-site chain: a key=value read with a default the help does not state. In
+    gfmc/cli.py every key is read through _given (left out: refused, naming the key) or _opt (the default in
+    SHOWN_DEFAULTS): the source has no other kv.get(key, default) or kv[key], and every default in SHOWN_DEFAULTS is
+    written in the help as key=value. A new silent default fails here."""
+    import ast
+    import inspect
+    from qmc_suite.gfmc import cli
+    bad = []
+    for fn in ast.walk(ast.parse(inspect.getsource(cli))):
+        if not isinstance(fn, ast.FunctionDef) or fn.name in ("_given", "_opt"):
+            continue
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and ast.unparse(n.func.value) == "kv" \
+                    and n.func.attr in ("get", "pop", "setdefault") and len(n.args) + len(n.keywords) > 1:
+                bad.append(f"line {n.lineno}: {ast.unparse(n)}")
+            elif isinstance(n, ast.Subscript) and ast.unparse(n.value) == "kv" and isinstance(n.ctx, ast.Load):
+                bad.append(f"line {n.lineno}: {ast.unparse(n)}")
+    assert not bad, "read these keys with _given (no default) or _opt (a default the help states): " + "; ".join(bad)
+    missing = [f"{k}={v}" for k, v in cli.SHOWN_DEFAULTS.items() if f"{k}={v}" not in cli.__doc__]
+    assert not missing, f"defaults not written in the help: {missing}"

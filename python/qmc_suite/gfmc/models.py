@@ -104,9 +104,9 @@ def from_model(cluster, model, label=None):
     return Problem(cluster, model, label or f"model:{model.hash()}")
 
 
-def pyrochlore_xxz(cluster, Jzz=1.0, Jpm=0.05, h=0.0):
+def pyrochlore_xxz(cluster, Jzz=1.0, *, Jpm, h=0.0):
     """Full-space pyrochlore XXZ: H = Jzz sum S^z S^z - J± sum (S+S- + h.c.) - h sum S^z.
-    J± > 0 is stoquastic (exact GFMC); J± < 0 needs a signed guide (fixed node)."""
+    J± > 0 is stoquastic (exact GFMC); J± < 0 needs a signed guide (fixed node). J± has no default."""
     from .. import pyrochlore_xxz as px
     return Problem(cluster, px(cluster, Jzz, Jpm, h), f"pyrochlore_xxz:Jzz={Jzz:g},Jpm={Jpm:g}" + (f",h={h:g}" if h else ""))
 

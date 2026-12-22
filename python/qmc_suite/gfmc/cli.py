@@ -3,15 +3,18 @@
 Models   model=pyrochlore_xxz cluster=pyrochlore:N=64 Jpm=0.05 [Jzz=1 h=0]
          model=ring cluster=... [K=1 classes=hex]            (ice manifold; sector=Px,Py,Pz, default 0,0,0)
          model=bulk cluster=... Khex= c7= nu_mean= a8= b8= Kchain= Ksite= V=     (couplings in Jzz units)
-         model=chain L_chain=32 [Jz=1 Jxy=1 marshall=1]
-Guides   guide=<g>[*<g>...] with <g> = uniform | hexjastrow:0.15 | loopjastrow:bh,b8,bc,bs |
+         model=chain L_chain=<sites> [Jz=1 Jxy=1 marshall=1]   (marshall=1 needs an even number of sites)
+         The keys outside [...] have no default (model=, cluster= or L_chain=, Jpm=, the bulk couplings): a command
+         without one is refused, naming it.
+Guides   guide=<g>[*<g>...] (default guide=uniform) with <g> = uniform | hexjastrow:0.15 | loopjastrow:bh,b8,bc,bs |
          monopole[:a=0.5,b=0,sign=trivial|U|dress|Udress] | sign:U|dress|Udress   (monopole without a: the default
-         min(0.5, 0.2 ln 1/|J±|)); node=<g> importance=<g> for separate node and importance guides;
+         min(0.5, 0.2 ln 1/|J±|), which needs Jpm=); node=<g> importance=<g> for separate node and importance guides
+         (default importance=uniform);
          sign_order=primitive_scan takes the U sign rule's free variables in the order
          Cluster.site_order("primitive_scan") (default: the suite's site order; any other value is refused).
 Run      walkers dtau n_eq n_meas L=0,20,50 seed gamma fw=0,20,40 fw_obs=cij,mono fw_every fw_L grad=0,25,50
          device=auto|cpu|gpu mem_budget=4G checkpoint_every stop_after allow_dirty init_sweeps kmax_margin kv_margin
-bracket  guide_plus=<g> guide_minus=<g> [gamma=1] with model=pyrochlore_xxz Jpm=|J|: runs +|J| (exact) and -|J|
+bracket  guide_minus=<g> [guide_plus=monopole gamma=1] with model=pyrochlore_xxz Jpm=|J|: runs +|J| (exact) and -|J|
          (fixed node) into out/plus, out/minus (and out/minus_gamma) and writes out/bracket.json.
 """
 import json
@@ -24,6 +27,23 @@ from .run import DEFAULTS, dry_run, run
 
 MODEL_KEYS = {"model", "cluster", "Jpm", "Jzz", "h", "K", "classes", "x", "f", "L_chain", "Jz", "Jxy", "marshall",
               "sign_order", "guide", "node", "importance", "guide_plus", "guide_minus", "out"} | set(Mo.BULK_KEYS)
+MODELS = ("pyrochlore_xxz", "ring", "bulk", "chain")
+# The only defaults of the keys above, each written in the help as key=value: the energy unit, an absent field, the
+# hexagon loops, the Marshall gauge and the uniform guide. A size, coupling or model has none (_given refuses it).
+SHOWN_DEFAULTS = {"Jzz": "1", "h": "0", "K": "1", "classes": "hex", "Jz": "1", "Jxy": "1", "marshall": "1",
+                  "guide": "uniform", "importance": "uniform", "guide_plus": "monopole"}
+
+
+def _given(kv, key, what):
+    """kv[key]; a key without a default that is left out is refused, saying what it is."""
+    if key not in kv:
+        raise SystemExit(f"{key}= is required ({what}); it has no default")
+    return kv[key]
+
+
+def _opt(kv, key):
+    """kv[key], or the default the help states for it (SHOWN_DEFAULTS)."""
+    return kv.get(key, SHOWN_DEFAULTS[key])
 
 
 def _num(v):
@@ -53,28 +73,31 @@ def parse(argv):
 
 
 def make_problem(kv, jpm=None):
-    m = kv.get("model", "pyrochlore_xxz")
+    m = _given(kv, "model", "one of " + ", ".join(MODELS))
+    if m not in MODELS:
+        raise SystemExit(f"unknown model {m!r} (one of {', '.join(MODELS)})")
     if m == "chain":
-        L = int(kv.get("L_chain", kv.get("Lc", 32)))
-        cl, p = Mo.chain_heisenberg(L, float(kv.get("Jz", 1)), float(kv.get("Jxy", 1)), bool(int(kv.get("marshall", 1))))
-        return cl, p
-    cl = Cluster.named(kv.get("cluster", "pyrochlore:N=64"))
+        L = int(_given(kv, "L_chain", "model=chain: the number of sites"))
+        return Mo.chain_heisenberg(L, float(_opt(kv, "Jz")), float(_opt(kv, "Jxy")), bool(int(_opt(kv, "marshall"))))
+    name = _given(kv, "cluster", f"model={m}: a Cluster.named string such as pyrochlore:N=64")
     if m == "pyrochlore_xxz":
-        J = float(kv["Jpm"]) if jpm is None else jpm
-        return cl, Mo.pyrochlore_xxz(cl, float(kv.get("Jzz", 1)), J, float(kv.get("h", 0)))
+        J = float(_given(kv, "Jpm", "model=pyrochlore_xxz: the coupling J±")) if jpm is None else jpm
+        cl = Cluster.named(name)
+        return cl, Mo.pyrochlore_xxz(cl, float(_opt(kv, "Jzz")), Jpm=J, h=float(_opt(kv, "h")))
     if m == "ring":
-        return cl, Mo.ring_model(cl, float(kv.get("K", 1)), tuple(kv.get("classes", "hex").split("+")))
-    if m == "bulk":
-        if "x" in kv:
-            from .. import gfmc
-            if not hasattr(gfmc, "bulk_series_couplings"):
-                raise SystemExit("model=bulk x= f=: the series couplings are not part of this release; give the "
-                                 "couplings in Jzz units instead: " + " ".join(f"{k}=" for k in Mo.BULK_KEYS))
-            c = gfmc.bulk_series_couplings(float(kv["x"]), float(kv["f"]))
-        else:
-            c = {k: float(kv[k]) for k in Mo.BULK_KEYS}
-        return cl, Mo.bulk_model(cl, c)
-    raise SystemExit(f"unknown model {m!r}")
+        cl = Cluster.named(name)
+        return cl, Mo.ring_model(cl, float(_opt(kv, "K")), tuple(_opt(kv, "classes").split("+")))
+    if "x" in kv or "f" in kv:
+        from .. import gfmc
+        if not hasattr(gfmc, "bulk_series_couplings"):
+            raise SystemExit("model=bulk x= f=: the series couplings are not part of this release; give the "
+                             "couplings in Jzz units instead: " + " ".join(f"{k}=" for k in Mo.BULK_KEYS))
+        c = gfmc.bulk_series_couplings(*(float(_given(kv, k, "model=bulk x= f=")) for k in ("x", "f")))
+    else:
+        what = "model=bulk: its couplings in Jzz units " + " ".join(f"{k}=" for k in Mo.BULK_KEYS)
+        c = {k: float(_given(kv, k, what)) for k in Mo.BULK_KEYS}
+    cl = Cluster.named(name)
+    return cl, Mo.bulk_model(cl, c)
 
 
 def make_guide(spec, kv, jpm=None):
@@ -92,8 +115,11 @@ def make_guide(spec, kv, jpm=None):
             parts.append(G.SignRule(arg, order=order))
         elif name == "monopole":
             o = dict(x.split("=") for x in arg.split(",") if x) if arg else {}
-            J = jpm if jpm is not None else float(kv.get("Jpm", "nan"))
-            a = float(o["a"]) if "a" in o else G.default_monopole_a(J)
+            if "a" in o:
+                a = float(o["a"])
+            else:
+                what = "guide=monopole without a=: a = min(0.5, 0.2 ln 1/|J±|)"
+                a = G.default_monopole_a(jpm if jpm is not None else float(_given(kv, "Jpm", what)))
             parts.append(G.MonopolePenalty(a, float(o.get("b", 0)), o.get("sign", "trivial"),
                                            allow_pair_binding=bool(int(o.get("allow_pair_binding", 0))), order=order))
         else:
@@ -132,26 +158,25 @@ def main(argv=None):
     opts = run_options(kv)
     if cmd == "bracket":
         from .bracket import bracket
-        J = abs(float(kv["Jpm"]))
+        J = abs(float(_given(kv, "Jpm", "qmc gfmc bracket: |J±|")))
         clp, pp = make_problem(kv, +J)
         _, pm = make_problem(kv, -J)
-        gp = make_guide(kv.get("guide_plus", "monopole"), kv, +J)
-        gm = make_guide(kv["guide_minus"], kv, -J)
+        gp = make_guide(_opt(kv, "guide_plus"), kv, +J)
+        gm = make_guide(_given(kv, "guide_minus", "qmc gfmc bracket: the guide of the -|J±| run"), kv, -J)
         gamma = opts.pop("gamma", None)
-        res = bracket(pp, pm, gp, gm, kv["out"], gamma=gamma or None, **opts)
+        res = bracket(pp, pm, gp, gm, _given(kv, "out", "qmc gfmc bracket: a new folder"), gamma=gamma or None, **opts)
         print(json.dumps(res, indent=1, default=str))
         return 0
     cl, p = make_problem(kv)
     if "node" in kv or "importance" in kv:
-        g = G.Product(node=make_guide(kv["node"], kv), importance=make_guide(kv.get("importance", "uniform"), kv))
+        g = G.Product(node=make_guide(_given(kv, "node", "importance= goes with node=, the node guide"), kv),
+                      importance=make_guide(_opt(kv, "importance"), kv))
     else:
-        g = make_guide(kv.get("guide", "uniform"), kv)
+        g = make_guide(_opt(kv, "guide"), kv)
     if cmd == "plan":
         print(json.dumps(dry_run(p, g, **opts), indent=1, default=str))
         return 0
-    if "out" not in kv:
-        raise SystemExit("out=<run folder> is required")
-    res = run(p, g, kv["out"], **opts)
+    res = run(p, g, _given(kv, "out", "qmc gfmc run: a new run folder"), **opts)
     return 0 if res is not None or opts.get("stop_after") else 1
 
 

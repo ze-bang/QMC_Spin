@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+- **`qmc gfmc` no longer fills in a model, size or coupling that was left out.** `model=chain` without `L_chain=`
+  ran a 32-site chain, the other models without `cluster=` ran the 64-site pyrochlore cluster, and a command without
+  `model=` ran the pyrochlore XXZ model; each is now refused with a message that names the key. So are a missing
+  `Jpm=` (`model=pyrochlore_xxz`, `bracket`, and `guide=monopole` without `a=`, whose default a comes from J±), a
+  missing bulk coupling, `x=` without `f=`, `importance=` without `node=`, and `bracket` without `guide_minus=` or
+  `out=`; these stopped with a Python traceback before, and `guide=monopole` on the ring, bulk or chain models without
+  `a=` or `Jpm=` used a = 0.5. The defaults that remain are written in the help and in `docs/gfmc.md`: `Jzz=1 h=0`,
+  `K=1 classes=hex`, `Jz=1 Jxy=1 marshall=1`, `guide=uniform`, `importance=uniform`, `guide_plus=monopole`.
+  Commands that give these keys build the same problem as before, and their fixed-seed output is unchanged.
+- `gfmc.pyrochlore_xxz(cluster, Jzz=1.0, *, Jpm, h=0.0)`: J± has no default (it was 0.05) and is given by keyword,
+  as is `h`.
+
 ## 2.0.0 (2026-12-20)
 - First release with the GFMC engine (below). A major version: three public names are removed (below, each with
   its replacement). New dependency: jax, which the GFMC engine runs on.
