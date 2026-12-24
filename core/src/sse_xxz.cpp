@@ -388,11 +388,7 @@ SseXxz::SseXxz(const XxzTables& t, double b) : T(&t), beta(b) {
     if (t.has_classes) gcls.assign(t.meas.nclass, 0.0);
 }
 
-void SseXxz::randomize(Rng& r, int64_t cutoff) {
-    for (auto& s : spin) s = (uint8_t)r.below(2);
-    ops.assign(std::max<int64_t>(cutoff, 16), 0);
-    n = 0;
-}
+void SseXxz::randomize(Rng& r, int64_t cutoff) { sse_random_start(spin, ops, n, r, cutoff); }
 
 void SseXxz::presize() {
     const XxzTables& t = *T;

@@ -153,11 +153,7 @@ SseIsing::SseIsing(const IsingTables& t, double b) : T(&t), beta(b) {
     ops.assign(64, 0);
 }
 
-void SseIsing::randomize(Rng& r, int64_t cutoff) {
-    for (auto& s : spin) s = (uint8_t)r.below(2);
-    ops.assign(std::max<int64_t>(cutoff, 16), 0);
-    n = 0;
-}
+void SseIsing::randomize(Rng& r, int64_t cutoff) { sse_random_start(spin, ops, n, r, cutoff); }
 
 namespace {
 struct IsingDiag {                        // sse_diagonal policy for SseIsing

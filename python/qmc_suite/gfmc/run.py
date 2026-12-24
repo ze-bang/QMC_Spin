@@ -45,7 +45,7 @@ def source_commit():
             if any(line.strip().endswith(".py") for line in st.splitlines()):
                 c += "-dirty"
         return c
-    except Exception:
+    except (OSError, subprocess.SubprocessError):          # git missing, or slower than the timeout
         return None
 
 

@@ -6,6 +6,7 @@
 // cutoff M (grown with hysteresis, the operator order kept). Moving SseIsing onto these leaves its RNG calls and
 // output bit-identical (tests/python/test_sse_core.py).
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -31,6 +32,13 @@ inline int64_t sse_cutoff_target(int64_t M, int64_t n) {
     const double sn = std::sqrt(double(n));
     if ((double)M < n + n / 4 + 5 * sn + 20) return int64_t(n + n / 2 + 10 * sn + 100);
     return 0;
+}
+
+// Random z-basis state (0 = down, 1 = up) and an empty operator string of length max(cutoff, 16).
+inline void sse_random_start(std::vector<uint8_t>& spin, std::vector<int32_t>& ops, int64_t& n, Rng& r, int64_t cutoff) {
+    for (auto& s : spin) s = (uint8_t)r.below(2);
+    ops.assign(std::max<int64_t>(cutoff, 16), 0);
+    n = 0;
 }
 
 // Re-place the n operators of ops uniformly into a string of length len, keeping their order (selection sampling).

@@ -1,0 +1,8 @@
+# Exceptions to the shared code rules (code-checks). Each has a reason and an end date; an expired or unused one fails.
+
+[[allow]]
+rule = 2
+file = "python/qmc_suite/qed.py"
+match = "qed"
+reason = "optional reference solver for small clusters; QED_Spin is not needed to run the engines"
+until = 2027-12-31

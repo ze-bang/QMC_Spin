@@ -46,6 +46,6 @@ def versions() -> dict:
     try:
         import jaxlib
         out["jaxlib"] = jaxlib.__version__
-    except Exception:  # pragma: no cover
+    except ImportError:  # pragma: no cover
         pass
     return out

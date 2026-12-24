@@ -1,17 +1,5 @@
 {
  "version": 1,
- "words": "aa656dcc8388",
- "counts": {
-  "1": {
-   "core/src/sse_ising.cpp": 1,
-   "core/src/sse_xxz.cpp": 1
-  },
-  "2": {
-   "python/qmc_suite/qed.py": 1
-  },
-  "7": {
-   "python/qmc_suite/gfmc/backend.py": 1,
-   "python/qmc_suite/gfmc/run.py": 1
-  }
- }
+ "words": "2d1dba11f40e",
+ "counts": {}
 }
