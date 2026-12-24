@@ -197,6 +197,46 @@ def test_qmc_tfim_determinism_resume_provenance(qmc_tfim, tmp_path):
     assert subprocess.run([qmc_tfim, "--version"], capture_output=True, text=True).stdout.startswith("# build: qmc-tfim")
 
 
+def test_qmc_tfim_anneal_determinism_resume(qmc_tfim, tmp_path):
+    """Cooling (anneal=1: every temperature starts from the thermalized state of the next higher one) with the Delta_i
+    of a file: the same bytes for a rerun, for any thread count and after stop and resume, and other numbers than
+    without cooling."""
+    df = tmp_path / "delta.txt"
+    df.write_text("\n".join(map(str, np.linspace(0.1, 4.6, 16))) + "\n")
+    args = ["seed=3", "pt=0", f"delta_file={df}"]
+    a, b, c, d, e = (str(tmp_path / x) for x in "abcde")
+    for out, threads in ((a, 1), (b, 1), (c, 3)):
+        r = tf(qmc_tfim, out, *args, "anneal=1", f"threads={threads}")
+        assert r.returncode == 0, r.stderr
+    assert read(a) == read(b) == read(c)
+    r = tf(qmc_tfim, d, *args, "anneal=1", "stop_after=250")
+    assert r.returncode == 0 and not os.path.exists(os.path.join(d, "thermo.csv")), r.stderr
+    r = tf(qmc_tfim, d, *args, "anneal=1", "resume=1")
+    assert r.returncode == 0, r.stderr
+    assert read(a) == read(d)
+    assert tf(qmc_tfim, e, *args, "anneal=0").returncode == 0 and read(a) != read(e)
+
+
+def test_qmc_tfim_anneal_vs_exact(qmc_tfim, tmp_path):
+    """A cooled run with the Delta_i of a file on the 8-site pyrochlore cluster of test_eight_site_pyrochlore_vs_ed:
+    E, C, M, dM/dT, apex/kagome bond energies and <S^z> of thermo.csv = dense ED."""
+    cl = q.Cluster.named(EIGHT)
+    ds = q.DisorderSpec()
+    ds.dist, ds.W, ds.cutoff = "halflorentz", 2.0, 10.0
+    delta = q.draw_disorder(ds, cl.n, 7, 0)
+    df, out = tmp_path / "delta.txt", str(tmp_path / "run")
+    df.write_text("\n".join(map(str, delta)) + "\n")
+    r = subprocess.run([qmc_tfim, f"out={out}", f"cluster={EIGHT}", "Jzz=2.5", "h=6", f"delta_file={df}",
+                        "T=0.2,0.5,1,3", "anneal=1", "pt=0", "sweeps=20000", "therm=1000", "bin=50", "seed=5",
+                        "allow_dirty=1"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    th = tfim.read_thermo(out)
+    ex = tfim.exact_thermo(q.pyrochlore_rtfim(cl, 2.5, 6.0, [1, 1, 1], delta), th["T"],
+                           q.pyrochlore_rtfim_measure(cl, [1, 1, 1]))
+    keys = ["E", "C", "M", "dMdT", "Eapex", "Ekag", "Sz0", "Sz1"]
+    agree({k: (th[k], th["d" + k]) for k in keys}, ex, keys)
+
+
 def test_disorder_average(qmc_tfim, tmp_path):
     runs = []
     for k in range(3):
